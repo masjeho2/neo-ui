@@ -9,6 +9,7 @@ const routes = [
       { path: '', component: () => import('../pages/Dashboard.vue') },
       { path: 'servers', component: () => import('../pages/Servers.vue') },
       { path: 'inbounds', component: () => import('../pages/Inbounds.vue') },
+      { path: 'outbounds', component: () => import('../pages/Outbounds.vue') },
       { path: 'users', component: () => import('../pages/Users.vue') },
       { path: 'settings', component: () => import('../pages/Settings.vue') },
     ],

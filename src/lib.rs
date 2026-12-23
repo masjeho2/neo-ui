@@ -38,6 +38,14 @@ pub fn build_router(state: AppState, static_dir: Option<String>) -> Router {
         .route("/api/servers/{id}/ping", post(routes::servers::ping_server))
         .route("/api/servers/{id}/restart", post(routes::server_ops::restart_service))
         .route(
+            "/api/servers/{id}/outbounds",
+            get(routes::server_ops::get_outbounds).post(routes::server_ops::add_outbound),
+        )
+        .route(
+            "/api/servers/{id}/outbounds/{tag}",
+            delete(routes::server_ops::delete_outbound),
+        )
+        .route(
             "/api/servers/{id}/config",
             get(routes::server_ops::get_config).post(routes::server_ops::write_config),
         )

@@ -114,6 +114,37 @@ pub async fn delete_user(
     mutate_config(&st, id, |cfg| config::remove_user(cfg, &name)).await
 }
 
+/// GET /api/servers/:id/outbounds -> daftar outbound dari config.
+pub async fn get_outbounds(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<serde_json::Value> {
+    let (client, srv) = client_for(&st, id).await?;
+    let text = client.read_file(&srv.config_path).await.map_err(internal)?;
+    let cfg = config::parse_config(&text).map_err(internal)?;
+    Ok(Json(json!({
+        "outbounds": config::list_outbounds(&cfg),
+        "types": config::OUTBOUND_TYPES,
+    })))
+}
+
+/// POST /api/servers/:id/outbounds {outbound} -> tambah + restart.
+pub async fn add_outbound(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<config::OutboundInput>,
+) -> ApiResult<serde_json::Value> {
+    mutate_config(&st, id, |cfg| {
+        config::add_outbound(cfg, &input)
+    })
+    .await
+}
+
+/// DELETE /api/servers/:id/outbounds/:tag
+pub async fn delete_outbound(
+    State(st): State<AppState>,
+    Path((id, tag)): Path<(i64, String)>,
+) -> ApiResult<serde_json::Value> {
+    mutate_config(&st, id, |cfg| config::remove_outbound(cfg, &tag)).await
+}
+
 /// POST /api/servers/:id/restart -> restart service core.
 pub async fn restart_service(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<serde_json::Value> {
     let (client, srv) = client_for(&st, id).await?;

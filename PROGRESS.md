@@ -110,3 +110,17 @@ user '>>>', alur normal, 5 add paralel) semua hijau.
 - Tidak ada rate limiting di /api/auth/login.
 - Port > 65535 / listen_port string di config lama ditampilkan 0 di UI.
 - Outbound belum dikelola panel (hanya inbound/user).
+
+## Outbound management (2026-12-23)
+
+- [x] `config.rs`: list/add/remove outbound. Tipe didukung: direct, block,
+      dns, shadowsocks, vmess, vless, trojan, hysteria2, tuic, wireguard,
+      urltest. Outbound remote butuh server+server_port (+uuid/password
+      per tipe).
+- [x] Routes: GET/POST /api/servers/:id/outbounds,
+      DELETE /api/servers/:id/outbounds/:tag.
+- [x] Frontend Outbounds.vue: tabel, form adaptif per tipe (SS method
+      dropdown, dsb), catatan bahwa core onering-server saat ini hanya
+      memproses inbounds (outbound disimpan di config, JSON valid).
+- [x] 3 unit test + E2E (direct/hysteria2/shadowsocks, validasi server
+      wajib, tag duplikat, tipe tak dikenal, tag '/', delete).

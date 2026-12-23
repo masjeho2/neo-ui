@@ -12,6 +12,7 @@
         <el-menu-item index="/">Dashboard</el-menu-item>
         <el-menu-item index="/servers">Server</el-menu-item>
         <el-menu-item index="/inbounds">Inbound</el-menu-item>
+        <el-menu-item index="/outbounds">Outbound</el-menu-item>
         <el-menu-item index="/users">User</el-menu-item>
         <el-menu-item index="/settings">Pengaturan</el-menu-item>
       </el-menu>

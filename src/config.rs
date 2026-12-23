@@ -30,6 +30,35 @@ pub struct UserInfo {
     pub credential_type: String,
 }
 
+/// Ringkasan outbound untuk tabel UI.
+#[derive(Debug, Clone, Serialize)]
+pub struct OutboundInfo {
+    pub index: usize,
+    pub tag: String,
+    pub kind: String,
+    pub server: Option<String>,
+    pub server_port: Option<u64>,
+}
+
+/// Tipe outbound yang didukung UI.
+pub const OUTBOUND_TYPES: &[&str] = &["direct", "block", "dns", "shadowsocks", "vmess", "vless", "trojan", "hysteria2", "tuic", "wireguard", "urltest"];
+
+pub fn list_outbounds(cfg: &Value) -> Vec<OutboundInfo> {
+    let Some(arr) = cfg.get("outbounds").and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .enumerate()
+        .map(|(index, ob)| OutboundInfo {
+            index,
+            tag: str_field(ob, "tag"),
+            kind: str_field(ob, "type"),
+            server: ob.get("server").and_then(|v| v.as_str()).map(str::to_string),
+            server_port: ob.get("server_port").and_then(|v| v.as_u64()),
+        })
+        .collect()
+}
+
 /// Muat config, kembalikan array inbounds (error kalau bukan JSON/objek).
 pub fn parse_config(text: &str) -> anyhow::Result<Value> {
     let v: Value = serde_json::from_str(text).context("config bukan JSON valid")?;
@@ -197,6 +226,110 @@ pub fn remove_inbound(cfg: &mut Value, tag: &str) -> anyhow::Result<()> {
     arr.retain(|i| i.get("tag").and_then(|t| t.as_str()) != Some(tag));
     if arr.len() == before {
         anyhow::bail!("inbound '{tag}' tidak ditemukan");
+    }
+    Ok(())
+}
+
+/// Body untuk membuat/mengubah outbound dari UI.
+#[derive(Debug, Deserialize)]
+pub struct OutboundInput {
+    pub tag: String,
+    pub kind: String,
+    #[serde(default)]
+    pub server: Option<String>,
+    #[serde(default)]
+    pub server_port: Option<u16>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+}
+
+/// Tambah outbound ke config. Tag unik wajib. Config core yang tidak
+/// mendukung outbound tetap menyimpan field ini (JSON valid, tidak merusak).
+pub fn add_outbound(cfg: &mut Value, input: &OutboundInput) -> anyhow::Result<()> {
+    if input.tag.trim().is_empty() {
+        anyhow::bail!("tag wajib diisi");
+    }
+    if input.tag.contains('/') {
+        anyhow::bail!("tag tidak boleh mengandung '/'");
+    }
+    if !OUTBOUND_TYPES.contains(&input.kind.as_str()) {
+        anyhow::bail!("tipe outbound tidak didukung: {}", input.kind);
+    }
+    // Pastikan array 'outbounds' ada.
+    if !cfg.get("outbounds").map(|o| o.is_array()).unwrap_or(false) {
+        cfg["outbounds"] = json!([]);
+    }
+    let arr = cfg.get_mut("outbounds").and_then(|x| x.as_array_mut()).unwrap();
+    if arr
+        .iter()
+        .any(|i| i.get("tag").and_then(|t| t.as_str()) == Some(input.tag.as_str()))
+    {
+        anyhow::bail!("tag '{}' sudah dipakai", input.tag);
+    }
+    let mut ob = json!({"type": input.kind, "tag": input.tag});
+    let remote = matches!(
+        input.kind.as_str(),
+        "shadowsocks" | "vmess" | "vless" | "trojan" | "hysteria2" | "tuic"
+    );
+    if remote {
+        let server = input.server.clone().filter(|s| !s.trim().is_empty());
+        let port = input.server_port.filter(|p| *p > 0);
+        if server.is_none() || port.is_none() {
+            anyhow::bail!("outbound '{}' butuh server & server_port", input.kind);
+        }
+        ob["server"] = json!(server.unwrap());
+        ob["server_port"] = json!(port.unwrap());
+        match input.kind.as_str() {
+            "shadowsocks" => {
+                let method = input
+                    .method
+                    .clone()
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or_else(|| "2022-blake3-aes-128-gcm".into());
+                ob["method"] = json!(method);
+                let pw = input.password.clone().filter(|p| !p.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("shadowsocks butuh password"))?;
+                ob["password"] = json!(pw);
+            }
+            "vmess" | "vless" => {
+                let id = input.uuid.clone().filter(|u| !u.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("{} butuh uuid", input.kind))?;
+                ob["uuid"] = json!(id);
+            }
+            "trojan" | "hysteria2" => {
+                let pw = input.password.clone().filter(|p| !p.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("{} butuh password", input.kind))?;
+                ob["password"] = json!(pw);
+            }
+            "tuic" => {
+                let id = input.uuid.clone().filter(|u| !u.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("tuic butuh uuid"))?;
+                ob["uuid"] = json!(id);
+                if let Some(pw) = input.password.clone().filter(|p| !p.is_empty()) {
+                    ob["password"] = json!(pw);
+                }
+            }
+            _ => {}
+        }
+    }
+    arr.push(ob);
+    Ok(())
+}
+
+/// Hapus outbound berdasarkan tag.
+pub fn remove_outbound(cfg: &mut Value, tag: &str) -> anyhow::Result<()> {
+    let arr = cfg
+        .get_mut("outbounds")
+        .and_then(|x| x.as_array_mut())
+        .context("'outbounds' bukan array")?;
+    let before = arr.len();
+    arr.retain(|i| i.get("tag").and_then(|t| t.as_str()) != Some(tag));
+    if arr.len() == before {
+        anyhow::bail!("outbound '{tag}' tidak ditemukan");
     }
     Ok(())
 }
@@ -413,5 +546,72 @@ mod tests {
         let mut c = cfg();
         assert!(add_user(&mut c, "vless-in", "a>>>b", None, None).is_err());
         assert!(add_user(&mut c, "vless-in", "siti", None, None).is_ok());
+    }
+
+    #[test]
+    fn outbound_add_remove() {
+        let mut c = cfg();
+        // direct tanpa server
+        let direct = OutboundInput {
+            tag: "direct".into(),
+            kind: "direct".into(),
+            server: None, server_port: None,
+            password: None, uuid: None, method: None,
+        };
+        add_outbound(&mut c, &direct).unwrap();
+        // proxy butuh server+port+password
+        let bad = OutboundInput {
+            tag: "hys2".into(),
+            kind: "hysteria2".into(),
+            server: None, server_port: None,
+            password: None, uuid: None, method: None,
+        };
+        assert!(add_outbound(&mut c, &bad).is_err());
+        let hys = OutboundInput {
+            tag: "hys2".into(),
+            kind: "hysteria2".into(),
+            server: Some("sg.example.com".into()),
+            server_port: Some(443),
+            password: Some("pw123".into()),
+            uuid: None, method: None,
+        };
+        add_outbound(&mut c, &hys).unwrap();
+        let obs = list_outbounds(&c);
+        assert_eq!(obs.len(), 2);
+        assert_eq!(obs[1].tag, "hys2");
+        assert_eq!(obs[1].server.as_deref(), Some("sg.example.com"));
+        assert_eq!(obs[1].server_port, Some(443));
+        // duplikat tag
+        let dup = OutboundInput {
+            tag: "direct".into(),
+            kind: "block".into(),
+            server: None, server_port: None,
+            password: None, uuid: None, method: None,
+        };
+        assert!(add_outbound(&mut c, &dup).is_err());
+        // tipe tak dikenal
+        let weird = OutboundInput {
+            tag: "x".into(),
+            kind: "smtp".into(),
+            server: None, server_port: None,
+            password: None, uuid: None, method: None,
+        };
+        assert!(add_outbound(&mut c, &weird).is_err());
+        // hapus
+        remove_outbound(&mut c, "hys2").unwrap();
+        assert_eq!(list_outbounds(&c).len(), 1);
+        assert!(remove_outbound(&mut c, "nope").is_err());
+    }
+
+    #[test]
+    fn outbound_tag_slash_rejected() {
+        let mut c = cfg();
+        let input = OutboundInput {
+            tag: "a/b".into(),
+            kind: "direct".into(),
+            server: None, server_port: None,
+            password: None, uuid: None, method: None,
+        };
+        assert!(add_outbound(&mut c, &input).is_err());
     }
 }
