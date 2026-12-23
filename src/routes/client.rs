@@ -17,6 +17,12 @@ pub async fn status(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(client::status_json(&st.client)))
 }
 
+
+/// GET /api/client/connections -> daftar koneksi aktif core (ala YACD).
+pub async fn connections(State(_st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(onering_rs::socks5::connections_json()))
+}
+
 /// POST /api/client/connect {profile} -> sambungkan TUN + core.
 pub async fn connect(
     State(st): State<AppState>,

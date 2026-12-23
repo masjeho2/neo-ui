@@ -221,3 +221,17 @@ Kemampuan mengelola server remote (agent 3030) tetap ada dan opsional.
       ditampilkan di hero saat terputus.
 - [x] 25 unit test lulus; E2E connect via profil tersimpan (IP keluar
       31.58.103.5) dan disconnect bersih.
+
+
+## Halaman Koneksi ala YACD (2026-12-23)
+
+- [x] Backend: `GET /api/client/connections` -> `onering_rs::socks5::connections_json()`
+      (registry koneksi aktif di core, lihat PROGRESS.md neocore-rs).
+- [x] Frontend `Connections.vue` + menu sidebar "Koneksi":
+      - 4 kartu ringkasan: Koneksi Aktif, Total Upload, Total Download, Status.
+      - Tabel: #, Tipe (badge HTTPS/HTTP/TCP/UDP), Host, Port, Upload
+        (bytes + rate), Download (bytes + rate), Durasi.
+      - Filter pencarian host/port/tipe + dropdown tipe; refresh 2 detik.
+- [x] E2E: 48 koneksi aktif tampil saat trafik nyata lewat tunnel trojan
+      (UDP DNS, HTTPS 443, TCP 27017, dst.) dengan bytes & rate bergerak.
+- [x] 25 unit test neo-ui lulus; screenshot halaman Koneksi OK.

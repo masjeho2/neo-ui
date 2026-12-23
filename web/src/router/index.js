@@ -7,6 +7,7 @@ const routes = [
     component: () => import('../layouts/Default.vue'),
     children: [
       { path: '', component: () => import('../pages/Dashboard.vue') },
+      { path: 'connections', component: () => import('../pages/Connections.vue') },
       { path: 'settings', component: () => import('../pages/Settings.vue') },
     ],
   },

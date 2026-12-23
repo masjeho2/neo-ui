@@ -63,6 +63,7 @@ pub fn build_router(state: AppState, static_dir: Option<String>) -> Router {
         .route("/api/servers/{id}/stats", get(routes::server_ops::get_stats))
         .route("/api/servers/{id}/online", get(routes::server_ops::get_online))
         .route("/api/client/status", get(routes::client::status))
+        .route("/api/client/connections", get(routes::client::connections))
         .route("/api/client/connect", post(routes::client::connect))
         .route("/api/client/disconnect", post(routes::client::disconnect))
         .route("/api/client/profile/from-server", post(routes::client::profile_from_server))
