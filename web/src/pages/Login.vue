@@ -1,19 +1,23 @@
 <template>
-  <div style="display: flex; align-items: center; justify-content: center; min-height: 100vh">
-    <el-card style="width: 360px">
-      <h2 style="margin-top: 0">neo-ui</h2>
-      <el-form @submit.prevent="submit">
-        <el-form-item>
-          <el-input v-model="username" placeholder="Username" />
-        </el-form-item>
-        <el-form-item>
-          <el-input v-model="password" type="password" placeholder="Password" show-password />
-        </el-form-item>
-        <el-button type="primary" native-type="submit" style="width: 100%" :loading="loading">
+  <div class="login-wrap">
+    <div class="login-card">
+      <div class="logo">
+        <div class="logo-mark">N</div>
+        <div>
+          <h1>neo-ui</h1>
+          <p>local vpn client</p>
+        </div>
+      </div>
+      <form @submit.prevent="submit">
+        <label>Username</label>
+        <el-input v-model="username" placeholder="admin" autocomplete="username" />
+        <label style="margin-top: 14px">Password</label>
+        <el-input v-model="password" type="password" placeholder="••••••••" show-password autocomplete="current-password" />
+        <el-button type="primary" native-type="submit" class="submit" :loading="loading">
           Masuk
         </el-button>
-      </el-form>
-    </el-card>
+      </form>
+    </div>
   </div>
 </template>
 
@@ -44,3 +48,75 @@ async function submit() {
   }
 }
 </script>
+
+<style scoped>
+.login-wrap {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 380px;
+  padding: 30px 28px 26px;
+  border-radius: 22px;
+  background: rgba(18, 24, 33, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+}
+
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 26px;
+}
+
+.logo-mark {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #6c63ff, #00d9ff);
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 20px;
+  color: #0a0e14;
+  box-shadow: 0 8px 24px rgba(108, 99, 255, 0.4);
+}
+
+.logo h1 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: 0.3px;
+}
+
+.logo p {
+  margin: 1px 0 0;
+  font-size: 10px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #56606b;
+}
+
+label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: #9aa6b2;
+  margin-bottom: 6px;
+}
+
+.submit {
+  width: 100%;
+  margin-top: 22px;
+  height: 40px;
+  border-radius: 11px;
+  font-weight: 600;
+}
+</style>

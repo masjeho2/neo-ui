@@ -7,14 +7,11 @@ const routes = [
     component: () => import('../layouts/Default.vue'),
     children: [
       { path: '', component: () => import('../pages/Dashboard.vue') },
-      { path: 'client', component: () => import('../pages/Client.vue') },
-      { path: 'servers', component: () => import('../pages/Servers.vue') },
-      { path: 'inbounds', component: () => import('../pages/Inbounds.vue') },
-      { path: 'outbounds', component: () => import('../pages/Outbounds.vue') },
-      { path: 'users', component: () => import('../pages/Users.vue') },
       { path: 'settings', component: () => import('../pages/Settings.vue') },
     ],
   },
+  // route lama (server/inbound/outbound/user/vpn lokal) dialihkan ke dashboard
+  { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 
 const router = createRouter({ history: createWebHistory(), routes })

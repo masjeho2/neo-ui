@@ -186,3 +186,22 @@ Kemampuan mengelola server remote (agent 3030) tetap ada dan opsional.
 - `ip route add default dev neo0 table 40` mengikat nama `neo0`; kalau
   interface lain dengan nama itu sudah ada, connect gagal (aman, rute dibalik).
 
+
+
+## Redesign UI (2026-12-23)
+
+- [x] Halaman Server / Inbound / Outbound / User / Client lama dihapus.
+      Menu sekarang: **Dashboard** + **Pengaturan** (route lama redirect ke `/`).
+- [x] Tema gelap modern (glass cards, aksen ungu-cyan `#6c63ff`/`#00d9ff`,
+      hijau `#00e676` saat tersambung), sidebar minimalis + indikator status.
+- [x] Dashboard baru:
+      - Hero tombol power bulat dengan pulse ring + chip status
+        (TERSAMBUNG / TERPUTUS), badge protokol, address server, TUN & SOCKS port.
+      - Statistik real-time: Upload/Download per detik + grafik sparkline 30 titik,
+        Trafik Total (byte + paket + bar rasio up/down), Durasi sesi.
+      - Form ambil profil dari server + import link + form profil manual
+        (collapsible), daftar rute bypass.
+      - Polling status 1s untuk kecepatan, timer durasi jalan tiap detik.
+- [x] Login & Pengaturan disesuaikan tema gelap.
+- [x] Verifikasi screenshot headless Chrome: login, dashboard terputus,
+      dashboard tersambung (trafik nyata via trojan, sparkline bergerak).

@@ -1,18 +1,20 @@
 <template>
-  <div>
-    <h2>Pengaturan</h2>
-    <el-card style="max-width: 480px">
-      <h4>Ganti Password Admin</h4>
-      <el-form label-width="150">
+  <div class="settings">
+    <div class="panel">
+      <h3>Ganti Password Admin</h3>
+      <p class="desc">Setelah password diganti Anda akan keluar dan harus login ulang.</p>
+      <el-form label-width="150" style="max-width: 460px">
         <el-form-item label="Password Lama">
           <el-input v-model="cur" type="password" show-password />
         </el-form-item>
         <el-form-item label="Password Baru">
           <el-input v-model="next" type="password" show-password placeholder="minimal 8 karakter" />
         </el-form-item>
-        <el-button type="primary" @click="save" :loading="saving">Simpan</el-button>
+        <el-form-item>
+          <el-button type="primary" @click="save" :loading="saving">Simpan</el-button>
+        </el-form-item>
       </el-form>
-    </el-card>
+    </div>
   </div>
 </template>
 
@@ -44,3 +46,26 @@ async function save() {
   }
 }
 </script>
+
+<style scoped>
+.panel {
+  border-radius: 16px;
+  padding: 18px 20px;
+  background: rgba(18, 24, 33, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(12px);
+  max-width: 640px;
+}
+
+h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.desc {
+  margin: 5px 0 18px;
+  font-size: 11.5px;
+  color: #56606b;
+}
+</style>
