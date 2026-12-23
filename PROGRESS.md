@@ -235,3 +235,14 @@ Kemampuan mengelola server remote (agent 3030) tetap ada dan opsional.
 - [x] E2E: 48 koneksi aktif tampil saat trafik nyata lewat tunnel trojan
       (UDP DNS, HTTPS 443, TCP 27017, dst.) dengan bytes & rate bergerak.
 - [x] 25 unit test neo-ui lulus; screenshot halaman Koneksi OK.
+
+
+## Skala halaman Koneksi (2026-12-23)
+
+- [x] Core: counter byte naik/turun kini AtomicU64 per koneksi (tanpa lock di
+      jalur data), registry pakai HashMap, snapshot UI dibangun di luar lock
+      dan dibatasi 2000 entri pertama (flag `truncated`); batas keras 16384
+      entri (entri tertua dibuang).
+- [x] UI Connections: pagination 100 baris/halaman + info truncated.
+- [x] Test skala 2000 koneksi lulus (total 45 test core); API 20 koneksi
+      merespons 0.7 ms (3 KB JSON).

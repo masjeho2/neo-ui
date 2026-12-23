@@ -51,8 +51,8 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(c, i) in filtered" :key="c.id">
-              <td class="id">{{ i + 1 }}</td>
+            <tr v-for="(c, i) in paged" :key="c.id">
+              <td class="id">{{ page * pageSize + i + 1 }}</td>
               <td>
                 <span class="proto-tag" :class="'t-' + c.proto.toLowerCase()">{{ c.proto }}</span>
               </td>
@@ -76,20 +76,41 @@
           </tbody>
         </table>
       </div>
+
+      <div class="pager" v-if="filtered.length > pageSize">
+        <span class="pager-info">Menampilkan {{ page * pageSize + 1 }}–{{ Math.min((page + 1) * pageSize, filtered.length) }} dari {{ filtered.length }}</span>
+        <div class="pager-btns">
+          <el-button size="small" :disabled="page === 0" @click="page--">Sebelumnya</el-button>
+          <span class="pager-cur">{{ page + 1 }} / {{ pageCount }}</span>
+          <el-button size="small" :disabled="page >= pageCount - 1" @click="page++">Berikutnya</el-button>
+        </div>
+      </div>
+      <div class="trunc-note" v-if="data.truncated">
+        Menampilkan 2.000 koneksi pertama (dari {{ data.count }} aktif) — gunakan filter untuk mempersempit.
+      </div>
     </section>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import api from '../api/client'
 
 const filter = ref('')
 const protoFilter = ref('ALL')
 const online = ref(false)
 const pollSec = 2
-const data = reactive({ connections: [], total_up: 0, total_down: 0, count: 0 })
+const data = reactive({ connections: [], total_up: 0, total_down: 0, count: 0, truncated: false })
+const page = ref(0)
+const pageSize = 100
 let timer = null
+
+const pageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
+
+const paged = computed(() => {
+  const p = Math.min(page.value, pageCount.value - 1)
+  return filtered.value.slice(p * pageSize, (p + 1) * pageSize)
+})
 
 const filtered = computed(() => {
   const q = filter.value.trim().toLowerCase()
@@ -132,11 +153,14 @@ async function load() {
     data.total_up = d.total_up || 0
     data.total_down = d.total_down || 0
     data.count = d.count || 0
+    data.truncated = !!d.truncated
     online.value = true
   } catch (e) {
     online.value = false
   }
 }
+
+watch([filter, protoFilter], () => { page.value = 0 })
 
 onMounted(() => {
   load()
@@ -338,6 +362,43 @@ onUnmounted(() => clearInterval(timer))
   padding: 40px 10px !important;
   color: #56606b;
   font-size: 12.5px;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  flex-wrap: wrap;
+}
+
+.pager-info {
+  font-size: 11.5px;
+  color: #56606b;
+}
+
+.pager-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pager-cur {
+  font-size: 11.5px;
+  color: #9aa6b2;
+  font-family: monospace;
+  min-width: 52px;
+  text-align: center;
+}
+
+.trunc-note {
+  margin-top: 10px;
+  font-size: 11px;
+  color: #ffd740;
+  opacity: 0.85;
 }
 
 @media (max-width: 1000px) {
