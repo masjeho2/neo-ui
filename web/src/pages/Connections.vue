@@ -24,7 +24,7 @@
     <section class="panel">
       <div class="toolbar">
         <el-input v-model="filter" placeholder="Cari host / port / tipe..." clearable />
-        <el-select v-model="protoFilter" style="width: 150px" placeholder="Semua tipe" clearable>
+        <el-select v-model="protoFilter" class="proto-filter" placeholder="Semua tipe" clearable>
           <el-option label="Semua tipe" value="ALL" />
           <el-option label="HTTP" value="HTTP" />
           <el-option label="HTTPS" value="HTTPS" />
@@ -52,23 +52,23 @@
           </thead>
           <tbody>
             <tr v-for="(c, i) in paged" :key="c.id">
-              <td class="id">{{ page * pageSize + i + 1 }}</td>
-              <td>
+              <td class="id" data-label="#">{{ page * pageSize + i + 1 }}</td>
+              <td :data-label="'Tipe'">
                 <span class="proto-tag" :class="'t-' + c.proto.toLowerCase()">{{ c.proto }}</span>
               </td>
-              <td class="host" :title="c.host">{{ c.host }}</td>
-              <td class="mono">{{ c.port }}</td>
-              <td>
+              <td class="host" :data-label="'Host'" :title="c.host">{{ c.host }}</td>
+              <td class="mono" :data-label="'Port'">{{ c.port }}</td>
+              <td :data-label="'Upload'">
                 <div class="bytes up">{{ fmtBytes(c.up) }}</div>
                 <div class="rate">{{ fmtRate(c.up_rate) }}</div>
               </td>
-              <td>
+              <td :data-label="'Download'">
                 <div class="bytes down">{{ fmtBytes(c.down) }}</div>
                 <div class="rate">{{ fmtRate(c.down_rate) }}</div>
               </td>
-              <td class="mono">{{ fmtDuration(c.duration_ms) }}</td>
+              <td class="mono" :data-label="'Durasi'">{{ fmtDuration(c.duration_ms) }}</td>
             </tr>
-            <tr v-if="!filtered.length">
+            <tr v-if="!filtered.length" class="empty-row">
               <td colspan="7" class="empty">
                 {{ online ? 'Belum ada koneksi aktif.' : 'Core klien belum berjalan — sambungkan VPN di Dashboard.' }}
               </td>
@@ -173,32 +173,52 @@ onUnmounted(() => clearInterval(timer))
 .conns {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
 }
 
 .sum-card {
+  position: relative;
+  overflow: hidden;
   border-radius: 16px;
   padding: 15px 16px;
-  background: rgba(18, 24, 33, 0.72);
+  background: linear-gradient(180deg, rgba(22, 29, 42, 0.74), rgba(15, 20, 29, 0.68));
   border: 1px solid rgba(255, 255, 255, 0.07);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+
+.sum-card::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(0, 217, 255, 0.3), transparent);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.sum-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.13);
 }
 
 .sum-label {
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 1.2px;
-  color: #56606b;
+  color: #5b6673;
 }
 
 .sum-value {
@@ -218,9 +238,11 @@ onUnmounted(() => clearInterval(timer))
 .panel {
   border-radius: 16px;
   padding: 16px 18px;
-  background: rgba(18, 24, 33, 0.72);
+  background: linear-gradient(180deg, rgba(22, 29, 42, 0.74), rgba(15, 20, 29, 0.68));
   border: 1px solid rgba(255, 255, 255, 0.07);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-card);
 }
 
 .toolbar {
@@ -229,6 +251,11 @@ onUnmounted(() => clearInterval(timer))
   align-items: center;
   margin-bottom: 14px;
   flex-wrap: wrap;
+}
+
+.proto-filter {
+  width: 150px;
+  max-width: 100%;
 }
 
 .toolbar > :first-child {
@@ -298,6 +325,10 @@ onUnmounted(() => clearInterval(timer))
 
 .conn-table tbody tr:hover td {
   background: rgba(255, 255, 255, 0.025);
+}
+
+.conn-table tbody tr {
+  transition: background 0.15s ease;
 }
 
 .conn-table tr:last-child td {
@@ -408,8 +439,179 @@ onUnmounted(() => clearInterval(timer))
 }
 
 @media (max-width: 640px) {
+  .conns {
+    gap: 10px;
+  }
+
   .summary {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .sum-card {
+    padding: 11px 12px;
+    border-radius: 14px;
+    gap: 4px;
+  }
+
+  .sum-label {
+    font-size: 9px;
+    letter-spacing: 0.9px;
+  }
+
+  .sum-value {
+    font-size: 15px;
+  }
+
+  .panel {
+    padding: 12px 10px;
+    border-radius: 14px;
+  }
+
+  .toolbar {
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .toolbar > :first-child {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .proto-filter {
+    flex: 1;
+    width: auto;
+  }
+
+  .refresh {
+    margin-left: auto;
+    font-size: 10.5px;
+  }
+
+  /* tabel jadi kartu */
+  .table-wrap {
+    overflow-x: visible;
+  }
+
+  .conn-table thead {
+    display: none;
+  }
+
+  .conn-table,
+  .conn-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .conn-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .conn-table tbody tr {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas:
+      'id proto dur'
+      'host host host'
+      'up down port';
+    gap: 6px 10px;
+    padding: 10px 11px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.025);
+  }
+
+  .conn-table tbody tr:hover td {
+    background: transparent;
+  }
+
+  .conn-table td {
+    display: block;
+    padding: 0 !important;
+    border: none !important;
+    min-width: 0;
+  }
+
+  .conn-table td[data-label='#'] {
+    grid-area: id;
+    align-self: center;
+  }
+
+  .conn-table td[data-label='Tipe'] {
+    grid-area: proto;
+    align-self: center;
+  }
+
+  .conn-table td[data-label='Host'] {
+    grid-area: host;
+    max-width: 100%;
+    width: 100%;
+    padding: 2px 0 4px !important;
+    border-bottom: 1px dashed rgba(255, 255, 255, 0.07) !important;
+  }
+
+  .conn-table td[data-label='Port'] {
+    grid-area: port;
+    align-self: end;
+    text-align: right;
+  }
+
+  .conn-table td[data-label='Upload'] {
+    grid-area: up;
+  }
+
+  .conn-table td[data-label='Download'] {
+    grid-area: down;
+  }
+
+  .conn-table td[data-label='Durasi'] {
+    grid-area: dur;
+    align-self: center;
+    text-align: right;
+  }
+
+  .conn-table td[data-label='Upload']::before,
+  .conn-table td[data-label='Download']::before,
+  .conn-table td[data-label='Port']::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: #5b6673;
+    margin-bottom: 2px;
+    font-family: inherit;
+  }
+
+  .conn-table td[data-label='Port']::before {
+    text-align: right;
+  }
+
+  .empty-row {
+    display: block;
+  }
+
+  .empty-row td {
+    display: block;
+    width: 100%;
+  }
+
+  .pager {
+    justify-content: center;
+  }
+
+  .pager-info {
+    width: 100%;
+    text-align: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot.on {
+    animation: none !important;
   }
 }
 </style>

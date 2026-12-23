@@ -246,3 +246,130 @@ Kemampuan mengelola server remote (agent 3030) tetap ada dan opsional.
 - [x] UI Connections: pagination 100 baris/halaman + info truncated.
 - [x] Test skala 2000 koneksi lulus (total 45 test core); API 20 koneksi
       merespons 0.7 ms (3 KB JSON).
+
+## Audit kestabilan TCP & UDP (2026-12-23)
+
+- [x] Bypass route tabel 40 kini mencakup SEMUA A record host server VPN
+      (`resolve_ipv4_all`), bukan hanya IP pertama — IP kedua sebelumnya
+      masuk TUN dan loop ke diri sendiri.
+- [x] IP host server di-pin di cache DNS core (`dns::pin_target`) sebelum
+      route TUN aktif, sehingga core tidak query DNS lagi saat tunnel jalan.
+- [x] Nameserver 8.8.8.8/1.1.1.1 TIDAK lagi di-bypass: DNS aplikasi ikut
+      lewat tunnel (tidak bocor, tahan packet loss karena di atas TCP/WS).
+      Bypass nameserver hanya fallback kalau resolusi IP server gagal.
+- [x] tun2socks: `udp-read-write-timeout` 60 s -> 180 s, tambah
+      `connect-timeout: 8000` (sesi UDP idle tidak cepat putus lalu buka
+      asosiasi baru).
+- [x] Urutan `disconnect` diperbaiki: balik rule & rute dulu saat neo0 masih
+      ada, baru matikan tun2socks — menghilangkan error
+      `revert ip route del ... Cannot find device "neo0"`.
+- [x] Rebuild & restart panel; E2E: TCP 10/10, UDP 12/12 + paralel 40/40,
+      throughput ~1.16 MB/s (sebelumnya ~144 KB/s), disconnect bersih
+      (rule 200 hilang, tabel 40 kosong, neo0 hilang).
+- [x] 26 unit test neo-ui lulus.
+
+## Auto-reconnect, persisten lintas reboot, CLI ala s-ui (2026-12-23)
+
+- [x] **Watchdog auto-reconnect** (`src/client.rs`, thread `neo-ui-watchdog`,
+      cek tiap 5 detik): mendeteksi tun2socks mati / `neo0` hilang, core
+      SOCKS5 tidak merespons (probe greeting 05 01 00), default route berubah
+      (jaringan pindah dev/gateway), atau server tak terjangkau (probe TCP
+      ke semua IP server lewat jalur bypass, 3× gagal berturut-turut).
+- [x] Karena tun2socks (lwIP) tidak bisa di-restart di proses yang sama
+      (assertion `netif already added`), proses dipecah jadi **supervisor +
+      worker**: watchdog memutus rute bersih lalu `exit(42)`, supervisor
+      me-restart worker; worker baru memulihkan desired ON dari DB dan
+      langsung menyambung. Crash worker (mis. SIGKILL) juga di-restart
+      supervisor. Bersihkan rule pref 200 / tabel 40 sisa proses mati paksa
+      di awal connect (mencegah `File exists`).
+- [x] **Status desired ON/OFF persisten** di tabel `settings` DB
+      (`vpn_desired`, `vpn_profile_id`, `vpn_auto_reconnect`): saat connect
+      manual/API disimpan ON + profil target; saat disconnect disimpan OFF.
+      Saat neo-ui start / reboot, watchdog langsung menyambung bila ON dan
+      tetap OFF bila OFF.
+- [x] `ClientManager::shutdown()` graceful saat SIGTERM/SIGINT: watchdog
+      berhenti, rute + rule + neo0 dikembalikan bersih, state desired tidak
+      diubah.
+- [x] API baru `POST /api/client/auto-reconnect {enabled}` + field status
+      `desired`, `reconnecting`, `auto_reconnect`, `last_error`,
+      `reconnect_count`.
+- [x] **CLI ala s-ui** (`src/main.rs`): `neo-ui start` (daemon, PID file
+      `/run/neo-ui.pid`, log `/var/log/neo-ui.log`), `stop`, `restart`,
+      `status`; deteksi proses via `/proc/<pid>/exe` (abaikan worker).
+- [x] Systemd unit `deploy/neo-ui.service` (installed ke
+      `/etc/systemd/system/neo-ui.service`, `systemctl enable neo-ui`):
+      neo-ui otomatis start saat boot, SIGTERM → disconnect bersih, VPN
+      otomatis ON lagi bila terakhir ON.
+- [x] UI: chip status "MENYAMBUNG ULANG…" + error terakhir + hitungan
+      auto-reconnect di Dashboard, indikator kuning di sidebar, toggle
+      Auto-Reconnect + status tersimpan di Settings.
+- [x] E2E: desired ON → start langsung tersambung; hapus `neo0` (simulasi
+      crash TUN) → watchdog → supervisor restart → tersambung lagi (~6 s);
+      kill -9 worker → supervisor restart → tersambung lagi; `stop` → rute
+      bersih & desired tetap; `start` → ON kembali; disconnect API → OFF;
+      restart → tetap OFF; systemd start/restart → auto-ON; TCP HTTPS 200 &
+      UDP DNS OK setelah reconnect. 26 unit test lulus.
+
+## Polish UI + responsive HP (2026-12-23)
+
+- [x] Latar animasi aurora (3 orb gradient bergerak halus, nonaktif bila
+      `prefers-reduced-motion`), transisi halaman fade/slide, scrollbar
+      custom, kartu glass dengan gradien + shadow lembut.
+- [x] Sidebar & topbar: logo ber-glow, hover ikon bergeser, pill status
+      (Tersambung / Menyambung ulang / Terputus) dengan dot bernapas,
+      indikator sidebar ikut beranimasi.
+- [x] Dashboard: hero grid + glow bernapas + ring conic berputar di tombol
+      power, dua gelombang pulse, tombol power hover/tekan halus, kartu
+      statistik bergradien + hover lift, chip status berkedip.
+- [x] Perbaikan tampilan HP (<= 860px): sidebar disembunyikan, diganti
+      **tabbar bawah** (Dashboard / Koneksi / Pengaturan) + logo kecil di
+      topbar; pill status jadi ikon saja; konten diberi ruang aman di atas
+      tabbar.
+- [x] Dashboard mobile: grid statistik 2 kolom, tombol power diperkecil,
+      baris profil membungkus (tombol aksi turun ke baris sendiri), form
+      import link menumpuk penuh.
+- [x] Dialog profil mobile: lebar penuh `calc(100vw - 20px)`, body
+      scrollable (max 70vh), label form di atas input (override global
+      Element Plus), pilihan protokol lebar penuh.
+- [x] Halaman Koneksi mobile: ringkasan 2 kolom; tabel berubah jadi kartu
+      per koneksi (ID, tipe, durasi, host, Upload/Download/Port berlabel)
+      tanpa scroll horizontal; toolbar & pager menyesuaikan.
+- [x] Halaman Pengaturan mobile: label form di atas kontrol, panel penuh,
+      catatan auto-reconnect terbaca jelas; Login dipoles dengan glow dan
+      animasi masuk kartu.
+- [x] Diverifikasi via Chrome headless (Playwright) di 1366x900, 390x844,
+      360x740: tidak ada overflow horizontal (`scrollWidth == clientWidth`),
+      tanpa error konsol; build `npm run build` sukses.
+
+## Bersih-bersih kode + rilis GitHub + installer (2026-12-23)
+
+- [x] Hapus kode manajemen server remote yang sudah tidak dipakai UI/klien:
+      `src/config.rs`, `src/core_client.rs`, `src/routes/servers.rs`,
+      `src/routes/server_ops.rs`, route `/api/servers*`,
+      `/api/dashboard/summary`, `/api/client/profile/from-server`, tabel
+      `servers`/`ServerRecord`, `AppState.http`/`locks`, handler `noop`,
+      `auto_reconnect_setting`.
+- [x] Dependency dirapikan: buang `reqwest`, `rand`, fitur `preserve_order`
+      serde_json (tidak terpakai lagi); `tower-http` tetap untuk static SPA.
+- [x] Artefak tooling agent (`.agents/`, `.claude/`, `skills-lock.json`)
+      dikeluarkan dari git + masuk `.gitignore`. Direktori kosong `server/`
+      dihapus.
+- [x] neo-ui bisa build standalone dari GitHub: `onering-rs` kini dependency
+      git `https://github.com/masjeho2/neocore-rs.git` rev `636f895`
+      (perubahan audit DNS/timeout/UDP sudah di-commit & push ke
+      `masjeho2/neocore-rs`), `vendor/rustls` (patch ekstensi 0xFF00 SNI
+      onering) disalin ke repo neo-ui.
+- [x] `install.sh`: installer satu perintah — cek prasyarat (root, `/dev/net/tun`,
+      `ip`, systemd), build frontend + backend (atau `--no-build`/`--binary`),
+      pasang binary `/usr/local/bin/neo-ui`, frontend `/opt/neo-ui/web/dist`,
+      DB `/var/lib/neo-ui/neo-ui.db`, env `/etc/neo-ui/neo-ui.env`, systemd
+      unit + enable + start (otomatis ON saat boot), `--uninstall` (DB tetap),
+      `--port`, `--db`, `--dir`.
+- [x] `deploy/neo-ui.service` disesuaikan memakai `EnvironmentFile`
+      `/etc/neo-ui/neo-ui.env` (sama dengan yang dibuat installer).
+- [x] `.github/workflows/build.yml`: tes + build Linux amd64 (frontend +
+      release binary) + Release otomatis saat tag `v*`
+      (`neo-ui-linux-amd64`, `neo-ui-web-dist.tar.gz`, `install.sh`).
+- [x] `README.md` ditulis ulang (fitur, instalasi cepat via `install.sh`,
+      CLI, systemd, struktur).
+- [x] Unit test neo-ui 16 test lulus, neocore-rs 51 test lulus.

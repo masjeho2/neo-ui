@@ -193,10 +193,26 @@ pub async fn connect_profile(
     };
     let prof = row.to_profile();
     let mgr = st.client.clone();
-    let res = tokio::task::spawn_blocking(move || mgr.connect(prof))
-        .await
-        .map_err(|e| internal(e.into()))?;
-    res.map_err(|e| bad(format!("{e:#}")))?;
+    let prof2 = prof.clone();
+    let mgr2 = mgr.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        if !mgr2.try_acquire() {
+            return Err(anyhow::anyhow!("operasi VPN lain sedang berjalan"));
+        }
+        let r = mgr2.connect_locked(prof2.clone());
+        if r.is_ok() {
+            mgr2.set_desired(true);
+            mgr2.mark_desired(prof2, Some(id));
+        }
+        mgr2.release_busy();
+        r
+    })
+    .await
+    .map_err(|e| internal(e.into()))?;
+    if let Err(e) = res {
+        return Err(bad(format!("{e:#}")));
+    }
+    let _ = crate::routes::client::persist_desired(&st.db, true, Some(id)).await;
     Ok(Json(json!({
         "success": true,
         "status": crate::client::status_json(&st.client),

@@ -1,0 +1,67 @@
+name: build
+
+on:
+  push:
+    branches: [master, main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+  linux:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build frontend
+        run: cd web && npm ci && npm run build
+      - name: Build backend
+        run: cargo build --release
+      - name: Siapkan artefak
+        run: |
+          mkdir -p out/web
+          install -m 0755 target/release/neo-ui out/neo-ui-linux-amd64
+          cp -a web/dist out/web/dist
+          cp deploy/neo-ui.service install.sh README.md out/
+          ( cd out && sha256sum neo-ui-linux-amd64 > SHA256SUMS )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neo-ui-linux-amd64
+          path: out/**
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all
+      - name: Kumpulkan
+        run: |
+          mkdir -p rel
+          cp all/neo-ui-linux-amd64/neo-ui-linux-amd64 rel/
+          cp all/neo-ui-linux-amd64/SHA256SUMS rel/
+          tar -C all/neo-ui-linux-amd64 -czf rel/neo-ui-web-dist.tar.gz web
+          cp all/neo-ui-linux-amd64/neo-ui.service all/neo-ui-linux-amd64/install.sh rel/
+          ( cd rel && sha256sum neo-ui-linux-amd64 neo-ui-web-dist.tar.gz > SHA256SUMS )
+          ls -l rel
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: rel/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

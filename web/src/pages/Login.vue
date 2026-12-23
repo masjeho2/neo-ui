@@ -1,5 +1,6 @@
 <template>
   <div class="login-wrap">
+    <div class="login-glow"></div>
     <div class="login-card">
       <div class="logo">
         <div class="logo-mark">N</div>
@@ -10,9 +11,9 @@
       </div>
       <form @submit.prevent="submit">
         <label>Username</label>
-        <el-input v-model="username" placeholder="admin" autocomplete="username" />
+        <el-input v-model="username" placeholder="admin" autocomplete="username" size="large" />
         <label style="margin-top: 14px">Password</label>
-        <el-input v-model="password" type="password" placeholder="••••••••" show-password autocomplete="current-password" />
+        <el-input v-model="password" type="password" placeholder="••••••••" show-password autocomplete="current-password" size="large" />
         <el-button type="primary" native-type="submit" class="submit" :loading="loading">
           Masuk
         </el-button>
@@ -55,17 +56,63 @@ async function submit() {
   display: grid;
   place-items: center;
   padding: 20px;
+  position: relative;
+  overflow: hidden;
+}
+
+.login-glow {
+  position: absolute;
+  width: 520px;
+  height: 520px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(108, 99, 255, 0.22), rgba(0, 217, 255, 0.08) 45%, transparent 68%);
+  filter: blur(30px);
+  animation: login-float 9s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+
+@keyframes login-float {
+  from { transform: translate3d(-30px, -20px, 0) scale(1); }
+  to { transform: translate3d(30px, 20px, 0) scale(1.08); }
 }
 
 .login-card {
+  position: relative;
   width: 100%;
   max-width: 380px;
   padding: 30px 28px 26px;
   border-radius: 22px;
-  background: rgba(18, 24, 33, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(19, 26, 37, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   backdrop-filter: blur(18px);
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  animation: card-in 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 420px) {
+  .login-wrap {
+    padding: 14px;
+    align-items: start;
+    padding-top: 12vh;
+  }
+
+  .login-card {
+    padding: 24px 18px 20px;
+    border-radius: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-glow,
+  .login-card {
+    animation: none !important;
+  }
 }
 
 .logo {

@@ -1,6 +1,6 @@
 //! API mode klien VPN lokal: status, connect, disconnect, impor profil.
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -9,12 +9,45 @@ use std::sync::Arc;
 
 use crate::client::{self, ClientManager, Profile};
 use crate::error::{bad, internal, ApiResult};
-use crate::routes::servers::load_server;
 use crate::state::AppState;
 
 /// GET /api/client/status -> status koneksi + statistik TUN.
 pub async fn status(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(client::status_json(&st.client)))
+}
+
+/// Ambil target reconnect (profil tersimpan) dari DB.
+pub(crate) async fn load_desired_target(db: &sqlx::SqlitePool) -> Option<(Profile, Option<i64>)> {
+    let pid: Option<String> = crate::db::get_setting(db, crate::state::KEY_VPN_PROFILE_ID).await;
+    let pid: i64 = pid.as_deref().and_then(|s| s.trim().parse().ok())?;
+    let row: Option<crate::routes::profiles::ProfileRow> = sqlx::query_as(
+        "SELECT id, name, proto, secret, address, port, sni, ws_host, path,
+                allow_insecure, tls, proxy, security, game_mode, created_at, updated_at
+         FROM profiles WHERE id = ?",
+    )
+    .bind(pid)
+    .fetch_optional(db)
+    .await
+    .ok()?;
+    let row = row?;
+    let p = row.to_profile();
+    Some((p, Some(row.id)))
+}
+
+/// Simpan status VPN "diinginkan" (ON/OFF) + profil target ke settings DB.
+/// Inilah yang membuat VPN otomatis ON lagi setelah reboot / neo-ui start.
+pub(crate) async fn persist_desired(
+    db: &sqlx::SqlitePool,
+    on: bool,
+    profile_id: Option<i64>,
+) -> anyhow::Result<()> {
+    crate::db::set_setting(db, crate::state::KEY_VPN_DESIRED, if on { "1" } else { "0" }).await?;
+    if on {
+        if let Some(id) = profile_id {
+            crate::db::set_setting(db, crate::state::KEY_VPN_PROFILE_ID, &id.to_string()).await?;
+        }
+    }
+    Ok(())
 }
 
 
@@ -35,132 +68,65 @@ pub async fn connect(
         .transpose()
         .map_err(|e| bad(format!("profil tidak valid: {e}")))?
         .ok_or_else(|| bad("'profile' wajib"))?;
+    let profile_id = body.get("profile_id").and_then(|v| v.as_i64());
     let mgr: Arc<ClientManager> = st.client.clone();
     // Operasi blocking (spawn tun2socks) di thread blocking agar worker axum
     // tidak tertahan.
-    let res = tokio::task::spawn_blocking(move || mgr.connect(prof))
-        .await
-        .map_err(|e| internal(e.into()))?;
-    res.map_err(|e| bad(format!("{e:#}")))?;
+    let prof2 = prof.clone();
+    let mgr2 = mgr.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        if !mgr2.try_acquire() {
+            return Err(anyhow::anyhow!("operasi VPN lain sedang berjalan"));
+        }
+        let r = mgr2.connect_locked(prof2.clone());
+        if r.is_ok() {
+            mgr2.set_desired(true);
+            mgr2.mark_desired(prof2, profile_id);
+        }
+        mgr2.release_busy();
+        r
+    })
+    .await
+    .map_err(|e| internal(e.into()))?;
+    if let Err(e) = res {
+        return Err(bad(format!("{e:#}")));
+    }
+    let _ = persist_desired(&st.db, true, profile_id).await;
     Ok(Json(json!({ "success": true, "status": client::status_json(&st.client) })))
 }
 
 /// POST /api/client/disconnect -> putuskan VPN lokal, pulihkan rute.
 pub async fn disconnect(State(st): State<AppState>) -> ApiResult<Value> {
     let mgr: Arc<ClientManager> = st.client.clone();
-    let res = tokio::task::spawn_blocking(move || mgr.disconnect())
-        .await
-        .map_err(|e| internal(e.into()))?;
+    let mgr2 = mgr.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        if !mgr2.try_acquire() {
+            return Err(anyhow::anyhow!("operasi VPN lain sedang berjalan"));
+        }
+        mgr2.clear_desired();
+        let r = mgr2.disconnect_locked();
+        mgr2.release_busy();
+        r
+    })
+    .await
+    .map_err(|e| internal(e.into()))?;
     res.map_err(|e| bad(format!("{e:#}")))?;
+    let _ = persist_desired(&st.db, false, None).await;
     Ok(Json(json!({ "success": true, "status": client::status_json(&st.client) })))
 }
 
-/// Body POST /api/client/profile/from-server.
-#[derive(Deserialize)]
-pub struct FromServerInput {
-    pub server_id: i64,
-    pub inbound_tag: String,
-    pub user_name: String,
-}
-
-/// POST /api/client/profile/from-server -> bangun profil dari akun user di
-/// config server yang terdaftar (host server, port inbound, path, uuid/pw).
-pub async fn profile_from_server(
+/// GET/POST /api/client/auto-reconnect {enabled} -> setelan watchdog.
+pub async fn set_auto_reconnect(
     State(st): State<AppState>,
-    Json(input): Json<FromServerInput>,
+    Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let srv = load_server(&st, input.server_id).await?;
-    let core = crate::core_client::CoreClient::from_server(st.http.clone(), &srv);
-    let text = core
-        .read_file(&srv.config_path)
-        .await
-        .map_err(internal)?;
-    let cfg = crate::config::parse_config(&text).map_err(internal)?;
-    let inbounds = cfg
-        .get("inbounds")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let inb = inbounds
-        .iter()
-        .find(|i| i.get("tag").and_then(|t| t.as_str()) == Some(input.inbound_tag.as_str()))
-        .ok_or_else(|| bad(format!("inbound '{}' tidak ditemukan", input.inbound_tag)))?;
-    let kind = inb.get("type").and_then(|t| t.as_str()).unwrap_or("");
-    if !matches!(kind, "vmess" | "vless" | "trojan") {
-        return Err(bad(format!("inbound tipe '{kind}' belum didukung klien")));
-    }
-    let transport = inb
-        .get("transport")
-        .and_then(|t| t.get("type"))
-        .and_then(|t| t.as_str())
-        .unwrap_or("");
-    let grpc = transport == "grpc";
-    let proto = format!("{kind}{}", if grpc { "-grpc" } else { "" });
-    let path = if inb
-        .get("transport")
-        .and_then(|t| t.get("type"))
-        .and_then(|t| t.as_str())
-        == Some("grpc")
-    {
-        inb.get("transport")
-            .and_then(|t| t.get("service_name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    } else {
-        inb.get("transport")
-            .and_then(|t| t.get("path"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("/")
-            .to_string()
-    };
-    let users = inb
-        .get("users")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let user = users
-        .iter()
-        .find(|u| u.get("name").and_then(|n| n.as_str()) == Some(input.user_name.as_str()))
-        .ok_or_else(|| bad(format!("user '{}' tidak ditemukan di {}", input.user_name, input.inbound_tag)))?;
-    let (secret, tls, port) = match kind {
-        "trojan" => (
-            user.get("password")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            inb.get("tls").is_some(),
-            inb.get("listen_port").and_then(|v| v.as_u64()).unwrap_or(443) as u16,
-        ),
-        _ => (
-            user.get("uuid")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            true,
-            inb.get("listen_port").and_then(|v| v.as_u64()).unwrap_or(443) as u16,
-        ),
-    };
-    if secret.is_empty() {
-        return Err(bad("user tidak punya kredensial (uuid/password)"));
-    }
-    // Host yang di-dial = host server terdaftar; kalau tipenya domain dan
-    // port inbound itu port publik, asumsikan sama.
-    let profile = Profile {
-        proto,
-        secret,
-        address: srv.host.clone(),
-        port,
-        sni: if tls { String::new() } else { String::new() },
-        ws_host: String::new(),
-        path,
-        allow_insecure: false,
-        tls,
-        proxy: String::new(),
-        security: "auto".into(),
-        game_mode: false,
-    };
-    Ok(Json(json!({ "profile": profile })))
+    let on = body
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| bad("'enabled' (bool) wajib"))?;
+    st.client.set_auto_reconnect(on);
+    let _ = crate::db::set_setting(&st.db, "vpn_auto_reconnect", if on { "1" } else { "0" }).await;
+    Ok(Json(json!({ "success": true, "enabled": on, "status": client::status_json(&st.client) })))
 }
 
 /// Body POST /api/client/parse-link {link}.
@@ -305,13 +271,6 @@ fn pct_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// DELETE /api/client/profile/{id} tidak dipakai; placeholder agar routing
-/// konsisten (profil disimpan di localStorage frontend).
-#[allow(dead_code)]
-pub async fn noop(Path(_id): Path<i64>) -> ApiResult<Value> {
-    Ok(Json(json!({})))
 }
 
 #[cfg(test)]

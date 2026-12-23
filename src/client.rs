@@ -14,8 +14,9 @@
 //! Semua perubahan rute dibalik saat disconnect / Drop.
 
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,22 @@ impl Profile {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Status {
     pub running: bool,
+    /// Niat pengguna: ON berarti tunnel harus hidup (auto-reconnect/watchdog
+    /// berusaha menyambungkan sampai berhasil). Dipersist lintas reboot.
+    #[serde(default)]
+    pub desired: bool,
+    /// true saat desired ON tetapi tunnel sedang tidak hidup (menyambung ulang).
+    #[serde(default)]
+    pub reconnecting: bool,
+    /// Apakah auto-reconnect/watchdog aktif.
+    #[serde(default)]
+    pub auto_reconnect: bool,
+    /// Error terakhir dari percobaan connect/watchdog (jika ada).
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// Jumlah sambung-ulang otomatis yang berhasil sejak connect manual.
+    #[serde(default)]
+    pub reconnect_count: u64,
     pub connected_at: Option<String>,
     pub profile: Option<Profile>,
     pub tun_name: Option<String>,
@@ -224,12 +241,31 @@ struct Inner {
     ops: Vec<NetOp>,
     bypass: Vec<RouteEntry>,
     connected_at: String,
+    /// Default route yang dipakai saat connect — watchdog mendeteksi
+    /// perubahan jaringan (dev/gateway berubah) lalu reconnect.
+    default_dev: String,
+    default_gw: Option<String>,
+    /// IP server hasil resolusi saat connect (untuk probe kesehatan).
+    server_ips: Vec<Ipv4Addr>,
+}
+
+/// Status thread tun2socks aktif (dipakai watchdog + disconnect).
+#[derive(Default)]
+struct TunState {
+    alive: AtomicBool,
+    generation: AtomicU64,
 }
 
 /// Manajer klien (satu koneksi global di proses neo-ui).
 pub struct ClientManager {
     inner: Mutex<Option<Inner>>,
     busy: AtomicBool,
+    tun: Arc<TunState>,
+    desired: AtomicBool,
+    auto_reconnect: AtomicBool,
+    desired_target: Mutex<Option<(Profile, Option<i64>)>>,
+    last_error: Mutex<Option<String>>,
+    reconnect_count: AtomicU64,
 }
 
 impl Default for ClientManager {
@@ -243,14 +279,36 @@ impl ClientManager {
         Self {
             inner: Mutex::new(None),
             busy: AtomicBool::new(false),
+            tun: Arc::new(TunState::default()),
+            desired: AtomicBool::new(false),
+            auto_reconnect: AtomicBool::new(true),
+            desired_target: Mutex::new(None),
+            last_error: Mutex::new(None),
+            reconnect_count: AtomicU64::new(0),
         }
     }
 
     /// Status saat ini (tanpa efek samping).
     pub fn status(&self) -> Status {
         let guard = self.inner.lock().unwrap();
+        let desired = self.desired.load(Ordering::SeqCst);
+        let auto_reconnect = self.auto_reconnect.load(Ordering::SeqCst);
+        let last_error = if desired {
+            self.last_error.lock().unwrap().clone()
+        } else {
+            None
+        };
+        let reconnect_count = self.reconnect_count.load(Ordering::Relaxed);
         match guard.as_ref() {
-            None => Status::default(),
+            None => Status {
+                running: false,
+                desired,
+                reconnecting: desired && auto_reconnect,
+                auto_reconnect,
+                last_error,
+                reconnect_count,
+                ..Default::default()
+            },
             Some(info) => {
                 let st = tun2socks::stats();
                 let tun = if st.tx_packets > 0 || st.tx_bytes > 0 || st.rx_packets > 0 || st.rx_bytes > 0
@@ -266,6 +324,11 @@ impl ClientManager {
                 };
                 Status {
                     running: true,
+                    desired,
+                    reconnecting: false,
+                    auto_reconnect,
+                    last_error: None,
+                    reconnect_count,
                     connected_at: Some(info.connected_at.clone()),
                     profile: Some(info.profile.clone()),
                     tun_name: Some(TUN_NAME.to_string()),
@@ -281,14 +344,141 @@ impl ClientManager {
         self.inner.lock().unwrap().is_some()
     }
 
+    // --- desired state & koordinasi watchdog ---------------------------------
+
+    pub fn desired(&self) -> bool {
+        self.desired.load(Ordering::SeqCst)
+    }
+
+    pub fn set_desired(&self, v: bool) {
+        self.desired.store(v, Ordering::SeqCst);
+    }
+
+    pub fn auto_reconnect(&self) -> bool {
+        self.auto_reconnect.load(Ordering::SeqCst)
+    }
+
+    pub fn set_auto_reconnect(&self, v: bool) {
+        self.auto_reconnect.store(v, Ordering::SeqCst);
+    }
+
+    /// Tandai koneksi aktif sebagai "diinginkan" beserta profil targetnya.
+    pub fn mark_desired(&self, profile: Profile, profile_id: Option<i64>) {
+        *self.desired_target.lock().unwrap() = Some((profile, profile_id));
+        self.desired.store(true, Ordering::SeqCst);
+    }
+
+    pub fn desired_target(&self) -> Option<(Profile, Option<i64>)> {
+        self.desired_target.lock().unwrap().clone()
+    }
+
+    pub fn clear_desired(&self) {
+        self.desired.store(false, Ordering::SeqCst);
+        *self.desired_target.lock().unwrap() = None;
+        self.set_last_error(None);
+    }
+
+    /// Alamat server (IP + port) untuk health probe watchdog.
+    pub fn probe_addrs(&self) -> Vec<(Ipv4Addr, u16)> {
+        self.inner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|i| {
+                i.server_ips
+                    .iter()
+                    .map(|ip| (*ip, i.profile.port))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    /// Ambil busy flag tanpa menunggu. Dipakai watchdog & handler API supaya
+    /// update DB desired + connect/disconnect terjadi atomik terhadap watchdog.
+    pub fn try_acquire(&self) -> bool {
+        !self.busy.swap(true, Ordering::SeqCst)
+    }
+
+    pub fn release_busy(&self) {
+        self.busy.store(false, Ordering::SeqCst);
+    }
+
+    pub fn set_last_error(&self, e: Option<String>) {
+        *self.last_error.lock().unwrap() = e;
+    }
+
+    pub fn note_reconnect(&self) {
+        self.reconnect_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn reset_reconnect_count(&self) {
+        self.reconnect_count.store(0, Ordering::Relaxed);
+    }
+
+    pub fn reconnect_count(&self) -> u64 {
+        self.reconnect_count.load(Ordering::Relaxed)
+    }
+
+    pub fn is_tun_alive(&self) -> bool {
+        self.tun.alive.load(Ordering::SeqCst)
+    }
+
+    /// Default route yang direkam saat tunnel tersambung.
+    pub fn recorded_default(&self) -> Option<(String, Option<String>)> {
+        self.inner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|i| (i.default_dev.clone(), i.default_gw.clone()))
+    }
+
+    pub fn socks_port(&self) -> Option<u16> {
+        self.inner.lock().unwrap().as_ref().map(|i| i.socks_port)
+    }
+
     /// Sambungkan: core SOCKS5 + TUN + policy route.
     pub fn connect(&self, profile: Profile) -> Result<()> {
-        if self.busy.swap(true, Ordering::SeqCst) {
+        if !self.try_acquire() {
             return Err(anyhow!("operasi VPN lain sedang berjalan"));
         }
-        let r = self.connect_inner(profile);
-        self.busy.store(false, Ordering::SeqCst);
+        let r = self.connect_locked(profile);
+        self.release_busy();
         r
+    }
+
+    /// Seperti `connect` tetapi pemanggil sudah memegang busy flag
+    /// (`try_acquire`). Dipakai handler API & watchdog.
+    pub fn connect_locked(&self, profile: Profile) -> Result<()> {
+        let r = self.connect_inner(profile);
+        if r.is_ok() {
+            self.set_last_error(None);
+        }
+        r
+    }
+
+    /// Hentikan tun2socks dan tunggu thread-nya keluar (interface neo0 hilang).
+    fn stop_tun(&self) {
+        let was_alive = self.tun.alive.load(Ordering::SeqCst);
+        tun2socks::quit();
+        if was_alive {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while self.tun.alive.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        self.tun.alive.store(false, Ordering::SeqCst);
+        // Naikkan generasi agar thread lama yang telat keluar tidak menimpa
+        // flag alive milik koneksi baru.
+        self.tun.generation.fetch_add(1, Ordering::SeqCst);
+        // Tunggu kernel melepas interface (biasanya langsung).
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while tun_interface_exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     fn connect_inner(&self, profile: Profile) -> Result<()> {
@@ -303,16 +493,40 @@ impl ClientManager {
             return Err(anyhow!("sistem tidak punya /sys/class/net"));
         }
 
+        // Bersihkan sisa rule/rute dari proses sebelumnya yang mati paksa
+        // (SIGKILL / crash): rule pref 200 & tabel 40 bisa tertinggal sehingga
+        // `ip rule add` gagal "File exists" dan tunnel tidak pernah tersambung.
+        if !self.is_running() {
+            let _ = run_cmd_ok("ip", &["route", "flush", "table", RT_TABLE]);
+            for _ in 0..8 {
+                if !run_cmd_ok(
+                    "ip",
+                    &["rule", "del", "pref", RT_RULE_PREF, "lookup", RT_TABLE],
+                ) {
+                    break;
+                }
+            }
+        }
+
         // --- 1. Core SOCKS5 lokal (port ephemeral).
         let socks_port = pick_free_port().context("cari port socks5 bebas")?;
         let cfg = profile.socks_config(socks_port);
 
-        // Antisipasi IP server & DNS sebelum route diubah (resolusi sistem).
-        let server_ip = resolve_ipv4(&dial_host(&profile)).ok().flatten();
+        // Antisipasi SEMUA IP server & DNS sebelum route diubah (resolusi sistem).
+        // Domain CDN/server sering punya beberapa A record; hanya bypass IP
+        // pertama membuat IP lain masuk TUN dan loop ke diri sendiri.
+        let server_host = dial_host(&profile);
+        let server_ips = resolve_ipv4_all(&server_host);
+        // Pin hasil resolusi di cache core SEBELUM tunnel aktif: saat TUN
+        // berjalan, core tidak perlu query DNS lagi untuk host server (query
+        // itu bisa lewat tunnel dan menggantung).
+        let dial_target = format!("{}:{}", server_host, profile.port);
+        let pinned = onering_rs::dns::pin_target(&dial_target, std::time::Duration::from_secs(3600));
+        let _ = pinned;
 
         // --- 2. Baca rute lama sebelum mengubah apa pun.
         let (default_dev, default_gw) = default_route().context("baca default route")?;
-        let bypass = build_bypass(&default_dev, &default_gw, &server_ip);
+        let bypass = build_bypass(&default_dev, &default_gw, &server_ips);
 
         // --- 3. Start core SOCKS5 (listener 127.0.0.1) DULU.
         let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -330,13 +544,21 @@ impl ClientManager {
 
         // --- 4. Start tun2socks (membuka TUN sendiri via hev) SETELAH core.
         let tun_cfg = tun_yaml(socks_port);
+        self.tun.generation.fetch_add(1, Ordering::SeqCst);
+        let gen = self.tun.generation.load(Ordering::SeqCst);
+        let tun_flag = self.tun.clone();
+        self.tun.alive.store(true, Ordering::SeqCst);
         if let Err(e) = std::thread::Builder::new()
             .name("neo-ui-tun".into())
             .spawn(move || {
                 let r = tun2socks::main_from_str(&tun_cfg, -1);
                 eprintln!("[client] tun2socks selesai: {:?}", r);
+                if tun_flag.generation.load(Ordering::SeqCst) == gen {
+                    tun_flag.alive.store(false, Ordering::SeqCst);
+                }
             })
         {
+            self.tun.alive.store(false, Ordering::SeqCst);
             socks5::shutdown();
             return Err(anyhow!("spawn thread tun2socks: {e}"));
         }
@@ -344,14 +566,14 @@ impl ClientManager {
         // Tunggu interface neo0 muncul (maks 3 detik).
         let mut appeared = false;
         for _ in 0..30 {
-            if std::path::Path::new("/sys/class/net").join(TUN_NAME).exists() {
+            if tun_interface_exists() && self.tun.alive.load(Ordering::SeqCst) {
                 appeared = true;
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         if !appeared {
-            tun2socks::quit();
+            self.stop_tun();
             socks5::shutdown();
             return Err(anyhow!(
                 "interface TUN {TUN_NAME} tidak muncul — tun2socks gagal start"
@@ -365,7 +587,14 @@ impl ClientManager {
         );
 
         // --- 5. Bangun rencana operasi rute (setelah neo0 ada).
-        let ops = build_route_ops(&bypass, &default_dev, &default_gw, &server_ip)?;
+        let ops = match build_route_ops(&bypass, &default_dev, &default_gw, &server_ips) {
+            Ok(o) => o,
+            Err(e) => {
+                self.stop_tun();
+                socks5::shutdown();
+                return Err(e);
+            }
+        };
         let mut applied: Vec<NetOp> = Vec::new();
         let mut fail: Option<anyhow::Error> = None;
         for op in &ops {
@@ -377,7 +606,7 @@ impl ClientManager {
         }
         if let Some(e) = fail {
             fail_cleanup(&applied);
-            tun2socks::quit();
+            self.stop_tun();
             socks5::shutdown();
             return Err(e);
         }
@@ -393,7 +622,7 @@ impl ClientManager {
         ]);
         if let Err(e) = rule_op.apply() {
             fail_cleanup(&applied);
-            tun2socks::quit();
+            self.stop_tun();
             socks5::shutdown();
             return Err(e);
         }
@@ -406,34 +635,77 @@ impl ClientManager {
             ops: all_ops,
             bypass,
             connected_at: chrono::Utc::now().to_rfc3339(),
+            default_dev,
+            default_gw,
+            server_ips,
         });
         Ok(())
     }
 
-    /// Putuskan: matikan tun2socks, core SOCKS5, lalu balik rule & rute.
+    /// Putuskan: matikan rule & rute dulu, lalu tun2socks, lalu core.
     pub fn disconnect(&self) -> Result<()> {
+        if !self.try_acquire() {
+            return Err(anyhow!("operasi VPN lain sedang berjalan"));
+        }
+        let r = self.disconnect_locked();
+        self.release_busy();
+        r
+    }
+
+    /// Putuskan paksa (tanpa cek busy) — dipakai saat shutdown/proses berhenti
+    /// dan di dalam handler API yang sudah memegang busy flag.
+    pub fn disconnect_now(&self) {
+        let _ = self.disconnect_locked();
+    }
+
+    /// Shutdown bersih saat proses berhenti: hentikan watchdog, tunggu operasi
+    /// berjalan selesai, lalu putuskan VPN dan pulihkan rute. State "desired"
+    /// di DB TIDAK diubah — start berikutnya akan memulihkannya (ON tetap ON,
+    /// OFF tetap OFF).
+    pub fn shutdown(&self) {
+        SHUTTING_DOWN.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while self.is_busy() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let got = self.try_acquire();
+        let _ = self.disconnect_locked();
+        if got {
+            self.release_busy();
+        }
+    }
+
+    /// Seperti `disconnect` tetapi pemanggil sudah memegang busy flag.
+    pub fn disconnect_locked(&self) -> Result<()> {
         let inner = self.inner.lock().unwrap().take();
         let Some(info) = inner else {
             return Ok(());
         };
-        // 1. Matikan tun2socks (menutup TUN = interface hilang).
-        tun2socks::quit();
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        // 2. Balik operasi (rule dulu karena terakhir ditambahkan).
+        // 1. Balik operasi (rule dulu karena terakhir ditambahkan) SELAMA
+        //    interface neo0 masih ada — kalau tun2socks dimatikan dulu,
+        //    `ip route del ... dev neo0` gagal "Cannot find device".
         for op in info.ops.iter().rev() {
             let _ = op.revert();
         }
-        // 3. Hapus rute sisa di tabel 40 (kalau ada).
+        // 2. Hapus rute sisa di tabel 40 (kalau ada).
         let _ = run_cmd_ok("ip", &["route", "flush", "table", RT_TABLE]);
+        // 3. Matikan tun2socks (menutup TUN = interface hilang) dan tunggu
+        //    thread-nya benar-benar selesai.
+        self.stop_tun();
         // 4. Matikan listener core.
         socks5::shutdown();
         Ok(())
     }
 }
 
+fn tun_interface_exists() -> bool {
+    std::path::Path::new("/sys/class/net").join(TUN_NAME).exists()
+}
+
 impl Drop for ClientManager {
     fn drop(&mut self) {
-        let _ = self.disconnect();
+        SHUTTING_DOWN.store(true, Ordering::SeqCst);
+        let _ = self.disconnect_locked();
     }
 }
 
@@ -472,7 +744,8 @@ fn tun_yaml(socks_port: u16) -> String {
          \x20 mark: {TUN_MARK}\n\
          misc:\n\
          \x20 tcp-read-write-timeout: 300000\n\
-         \x20 udp-read-write-timeout: 60000\n\
+         \x20 udp-read-write-timeout: 180000\n\
+         \x20 connect-timeout: 8000\n\
          \x20 udp-recv-buffer-size: 524288\n\
          \x20 udp-copy-buffer-nums: 8\n\
          \x20 max-session-count: 512\n\
@@ -521,12 +794,13 @@ fn parse_route_line(line: &str) -> Option<(String, Option<String>)> {
     Some((dev?, gw))
 }
 
-/// Daftar CIDR yang harus BYPASS TUN: LAN/connected, gateway, IP server VPN,
-/// dan nameserver DNS (supaya resolusi hostname server tidak loop ke TUN).
+/// Daftar CIDR yang harus BYPASS TUN: LAN/connected, gateway, SEMUA IP
+/// server VPN, dan nameserver DNS (supaya resolusi hostname server tidak
+/// loop ke TUN).
 fn build_bypass(
     default_dev: &str,
     default_gw: &Option<String>,
-    server_ip: &Option<Ipv4Addr>,
+    server_ips: &[Ipv4Addr],
 ) -> Vec<RouteEntry> {
     let mut out: Vec<RouteEntry> = Vec::new();
     let mut push = |cidr: String, dev: String, via: Option<String>| {
@@ -557,19 +831,26 @@ fn build_bypass(
     // Loopback (biasanya sudah "local" rule, tetap aman).
     push("127.0.0.0/8".into(), "lo".into(), None);
 
-    // IP server VPN (hasil resolusi) harus keluar lewat jalur lama.
-    if let Some(ip) = server_ip {
+    // SEMUA IP server VPN (hasil resolusi semua A record) harus keluar lewat
+    // jalur lama. Bypass satu IP saja membuat koneksi yang jatuh ke IP lain
+    // masuk kembali ke TUN (loop) atau time-out.
+    for ip in server_ips {
         push(format!("{ip}/32"), default_dev.to_string(), default_gw.clone());
     }
 
-    // Nameserver di /etc/resolv.conf & resolv.conf upstream systemd-resolved
-    // (8.8.8.8 dll) — supaya resolusi oleh core tidak lewat TUN.
-    for ns in read_nameservers() {
-        if !ns.is_loopback() && !ns.is_unspecified() {
-            push(format!("{ns}/32"), default_dev.to_string(), default_gw.clone());
+    // Nameserver TIDAK lagi di-bypass: DNS aplikasi harus ikut lewat tunnel
+    // agar (a) tidak bocor, dan (b) tahan packet loss — tunnel UDP berjalan di
+    // atas TCP/WS yang memperbaiki paket hilang. Core sendiri sudah mem-pin
+    // IP server di cache DNS sebelum rute aktif (lihat `pin_target`).
+    // Pengecualian: kalau resolusi IP server gagal, bypass nameserver supaya
+    // core masih bisa resolve hostname server tanpa loop ke TUN.
+    if server_ips.is_empty() {
+        for ns in read_nameservers() {
+            if !ns.is_loopback() && !ns.is_unspecified() {
+                push(format!("{ns}/32"), default_dev.to_string(), default_gw.clone());
+            }
         }
     }
-    // systemd-resolved stub (127.0.0.53) sudah loopback.
     out
 }
 
@@ -597,7 +878,7 @@ fn build_route_ops(
     bypass: &[RouteEntry],
     _default_dev: &str,
     _default_gw: &Option<String>,
-    _server_ip: &Option<Ipv4Addr>,
+    _server_ips: &[Ipv4Addr],
 ) -> Result<Vec<NetOp>> {
     let mut ops = Vec::new();
     // Pastikan tabel 40 kosong dulu (sisa run sebelumnya).
@@ -632,22 +913,8 @@ fn build_route_ops(
     Ok(ops)
 }
 
-fn resolve_ipv4(host: &str) -> Result<Option<Ipv4Addr>> {
-    let host = host.trim();
-    if host.is_empty() {
-        return Ok(None);
-    }
-    if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        return Ok(Some(ip));
-    }
-    let addrs = std::net::ToSocketAddrs::to_socket_addrs(&(host, 0));
-    Ok(addrs.ok().and_then(|it| {
-        it.filter_map(|s| match s.ip() {
-            std::net::IpAddr::V4(v4) => Some(v4),
-            _ => None,
-        })
-        .next()
-    }))
+fn resolve_ipv4_all(host: &str) -> Vec<Ipv4Addr> {
+    onering_rs::dns::resolve_ipv4_all(host)
 }
 
 fn run_cmd(prog: &str, args: &[&str]) -> Result<std::process::Output> {
@@ -670,6 +937,196 @@ fn run_cmd_ok(prog: &str, args: &[&str]) -> bool {
 pub fn status_json(mgr: &ClientManager) -> Value {
     serde_json::to_value(mgr.status()).unwrap_or(json!({}))
 }
+
+// ============================================================================
+// Watchdog / auto-reconnect
+// ============================================================================
+
+/// Interval loop watchdog.
+const WATCH_INTERVAL: Duration = Duration::from_secs(5);
+/// Batas waktu probe kesehatan (TCP connect ke IP server lewat jalur bypass).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Jumlah kegagalan probe berturut-turut sebelum dianggap putus.
+const PROBE_FAIL_THRESHOLD: u32 = 3;
+/// Backoff sambung-ulang.
+const BACKOFF_BASE: Duration = Duration::from_secs(2);
+const BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// Probe cepat: bisakah konek TCP ke salah satu IP server (lewat rute bypass,
+/// bukan lewat TUN)? Cukup connect lalu tutup — server TLS akan menolak data
+/// acak tapi kita hanya butuh bukti jalur ke server hidup.
+fn probe_server(addrs: &[(Ipv4Addr, u16)]) -> bool {
+    if addrs.is_empty() {
+        return false;
+    }
+    // Coba paralel dengan thread? Cukup iteratif dengan timeout pendek: TCP
+    // connect ke server lewat jalur lama biasanya < 1 s; link lossy bisa
+    // butuh retry.
+    for (ip, port) in addrs {
+        let sa = std::net::SocketAddr::from((*ip, *port));
+        match std::net::TcpStream::connect_timeout(&sa, PROBE_TIMEOUT) {
+            Ok(s) => {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+                return true;
+            }
+            Err(_) => continue,
+        }
+    }
+    false
+}
+
+/// Cek listener SOCKS5 core masih menerima koneksi (greeting no-auth).
+fn socks_alive(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+    if std::io::Write::write_all(&mut s, &[0x05, 0x01, 0x00]).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 2];
+    std::io::Read::read_exact(&mut s, &mut buf).is_ok() && buf == [0x05, 0x00]
+}
+
+/// Jalankan loop watchdog di thread terpisah. Target reconnect diambil dari
+/// `mgr.desired_target()` (diisi saat connect / saat startup dari DB).
+pub fn spawn_watchdog(mgr: Arc<ClientManager>) {
+    std::thread::Builder::new()
+        .name("neo-ui-watchdog".into())
+        .spawn(move || {
+            let mut probe_fails: u32 = 0;
+            let mut next_attempt: Option<Instant> = None;
+            let mut backoff = BACKOFF_BASE;
+            let mut first = true;
+            let mut had_connection = false;
+            loop {
+                // Tidur dalam potongan kecil supaya shutdown responsif.
+                // Iterasi pertama lebih cepat supaya setelah start/reboot
+                // VPN langsung tersambung.
+                let sleep_ms = if first { 1000u128 } else { WATCH_INTERVAL.as_millis() };
+                first = false;
+                for _ in 0..(sleep_ms / 250).max(1) {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                        return;
+                    }
+                }
+                if !mgr.desired() || !mgr.auto_reconnect() {
+                    probe_fails = 0;
+                    next_attempt = None;
+                    backoff = BACKOFF_BASE;
+                    continue;
+                }
+                if mgr.is_busy() {
+                    // Operasi manual/watchdog lain sedang jalan — cek lagi nanti.
+                    continue;
+                }
+
+                let Some((profile, _profile_id)) = mgr.desired_target() else {
+                    mgr.set_last_error(Some("profil target tidak ditemukan".into()));
+                    continue;
+                };
+
+                // --- Kasus 1: tunnel sedang hidup.
+                if mgr.is_running() {
+                    let mut need_restart = false;
+                    if !mgr.is_tun_alive() || !tun_interface_exists() {
+                        eprintln!("[watchdog] tun2socks mati / neo0 hilang — sambung ulang");
+                        need_restart = true;
+                    } else if let Some(port) = mgr.socks_port() {
+                        if !socks_alive(port) {
+                            eprintln!("[watchdog] core socks5 tidak merespons — sambung ulang");
+                            need_restart = true;
+                        }
+                    }
+                    if !need_restart {
+                        if let Some((dev, gw)) = mgr.recorded_default() {
+                            // Jaringan berpindah (mis. wwan0 -> wlan0, ganti
+                            // gateway): rute bypass tabel 40 menunjuk dev lama.
+                            if let Ok((cur_dev, cur_gw)) = default_route() {
+                                if cur_dev != dev || cur_gw != gw {
+                                    eprintln!(
+                                        "[watchdog] default route berubah ({dev} -> {cur_dev}) — sambung ulang"
+                                    );
+                                    need_restart = true;
+                                }
+                            }
+                        }
+                    }
+                    if !need_restart {
+                        let addrs = mgr.probe_addrs();
+                        if probe_server(&addrs) {
+                            probe_fails = 0;
+                            mgr.set_last_error(None);
+                            continue;
+                        }
+                        probe_fails += 1;
+                        eprintln!(
+                            "[watchdog] probe server gagal ({probe_fails}/{PROBE_FAIL_THRESHOLD})"
+                        );
+                        if probe_fails < PROBE_FAIL_THRESHOLD {
+                            continue;
+                        }
+                        need_restart = true;
+                    }
+                    if need_restart {
+                        if !mgr.try_acquire() {
+                            continue;
+                        }
+                        let _ = mgr.disconnect_locked();
+                        mgr.release_busy();
+                        // tun2socks (lwIP) tidak bisa di-restart di dalam proses
+                        // yang sama — minta supervisor me-restart proses worker.
+                        // State desired ON tetap di memori/DB sehingga proses
+                        // baru langsung menyambung ulang.
+                        eprintln!("[watchdog] minta restart proses worker (exit 42)");
+                        std::process::exit(42);
+                    }
+                    continue;
+                }
+
+                // --- Kasus 2: desired ON tetapi tidak tersambung (proses baru
+                // start setelah reboot / putus sebelumnya). Tunggu backoff,
+                // lalu coba sambung.
+                if let Some(t) = next_attempt {
+                    if Instant::now() < t {
+                        continue;
+                    }
+                }
+                if !mgr.try_acquire() {
+                    continue;
+                }
+                let res = mgr.connect_locked(profile.clone());
+                mgr.release_busy();
+                match res {
+                    Ok(()) => {
+                        mgr.mark_desired(profile, _profile_id);
+                        if had_connection {
+                            mgr.note_reconnect();
+                        }
+                        had_connection = true;
+                        eprintln!("[watchdog] tersambung (desired ON)");
+                        mgr.set_last_error(None);
+                        backoff = BACKOFF_BASE;
+                        next_attempt = None;
+                    }
+                    Err(e) => {
+                        let msg = format!("{e:#}");
+                        eprintln!("[watchdog] connect gagal: {msg}");
+                        mgr.set_last_error(Some(msg));
+                        next_attempt = Some(Instant::now() + backoff);
+                        backoff = (backoff * 2).min(BACKOFF_MAX);
+                    }
+                }
+            }
+        })
+        .expect("spawn watchdog");
+}
+
+/// Flag shutdown global — watchdog berhenti, disconnect dijalankan main.
+pub static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
 mod tests {
@@ -773,10 +1230,18 @@ mod tests {
             RouteEntry { cidr: "192.168.1.0/24".into(), via: None, dev: "eth0".into() },
             RouteEntry { cidr: "1.2.3.4/32".into(), via: Some("10.0.0.1".into()), dev: "eth0".into() },
         ];
-        let ops = build_route_ops(&bypass, "eth0", &Some("10.0.0.1".into()), &None).unwrap();
+        let ops = build_route_ops(&bypass, "eth0", &Some("10.0.0.1".into()), &[]).unwrap();
         assert_eq!(ops.len(), 3);
         assert!(ops[0].args.contains(&"table".to_string()));
         assert!(ops[0].args.contains(&"40".to_string()));
         assert_eq!(ops[2].args, vec!["route", "add", "default", "dev", "neo0", "table", "40"]);
+    }
+
+    #[test]
+    fn bypass_includes_all_server_ips() {
+        let ips = vec![Ipv4Addr::new(170, 114, 46, 6), Ipv4Addr::new(170, 114, 45, 6)];
+        let b = build_bypass("wwan0", &Some("10.145.85.124".into()), &ips);
+        assert!(b.iter().any(|e| e.cidr == "170.114.46.6/32" && e.dev == "wwan0"));
+        assert!(b.iter().any(|e| e.cidr == "170.114.45.6/32" && e.dev == "wwan0"));
     }
 }

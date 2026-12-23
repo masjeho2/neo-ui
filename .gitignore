@@ -4,3 +4,8 @@ web/dist
 *.db
 *.db-wal
 *.db-shm
+
+# artefak tooling agent (tidak dipakai aplikasi)
+.agents/
+.claude/
+skills-lock.json

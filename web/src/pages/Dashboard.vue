@@ -1,12 +1,13 @@
 <template>
   <div class="dash">
     <!-- HERO: tombol power + status -->
-    <section class="hero">
+    <section class="hero" :class="{ on: status.running }">
       <div class="hero-glow" :class="{ on: status.running }"></div>
+      <div class="hero-grid" aria-hidden="true"></div>
       <div class="hero-inner">
-        <div class="chip" :class="status.running ? 'chip-on' : 'chip-off'">
+        <div class="chip" :class="status.running ? 'chip-on' : status.reconnecting ? 'chip-warn' : 'chip-off'">
           <span class="chip-dot"></span>
-          {{ status.running ? 'TERSAMBUNG' : 'TERPUTUS' }}
+          {{ status.running ? 'TERSAMBUNG' : status.reconnecting ? 'MENYAMBUNG ULANG…' : 'TERPUTUS' }}
         </div>
 
         <div class="server-line">
@@ -25,19 +26,22 @@
           </template>
         </div>
 
-        <button
-          class="power"
-          :class="{ on: status.running, busy: busy }"
-          :disabled="busy"
-          @click="toggle"
-          :title="status.running ? 'Putuskan' : 'Sambungkan'"
-        >
-          <span class="pulse" v-if="status.running"></span>
-          <svg viewBox="0 0 24 24" width="46" height="46" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-            <line x1="12" y1="2" x2="12" y2="12" />
-          </svg>
-        </button>
+        <div class="power-wrap" :class="{ on: status.running }">
+          <button
+            class="power"
+            :class="{ on: status.running, busy: busy }"
+            :disabled="busy"
+            @click="toggle"
+            :title="status.running ? 'Putuskan' : 'Sambungkan'"
+          >
+            <span class="pulse" v-if="status.running"></span>
+            <span class="pulse pulse-2" v-if="status.running"></span>
+            <svg viewBox="0 0 24 24" width="46" height="46" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+              <line x1="12" y1="2" x2="12" y2="12" />
+            </svg>
+          </button>
+        </div>
 
         <div class="hero-meta">
           <template v-if="status.running">
@@ -46,6 +50,17 @@
             <span>SOCKS5 :{{ status.socks_port }}</span>
             <span class="dot">·</span>
             <span>sejak {{ fmtTime(status.connected_at) }}</span>
+            <template v-if="status.reconnect_count > 0">
+              <span class="dot">·</span>
+              <span>auto-reconnect {{ status.reconnect_count }}×</span>
+            </template>
+          </template>
+          <template v-else-if="status.reconnecting">
+            <span>Koneksi terputus — mencoba menyambung ulang otomatis…</span>
+            <template v-if="status.last_error">
+              <span class="dot">·</span>
+              <span class="err-text">{{ status.last_error }}</span>
+            </template>
           </template>
           <template v-else>
             <span>Klik tombol untuk menyambungkan trafik PC lewat akun server</span>
@@ -145,13 +160,13 @@
     </section>
 
     <!-- DIALOG PROFIL -->
-    <el-dialog v-model="profileDialog" :title="editingId ? 'Edit Akun' : 'Tambah Akun'" width="560px">
+    <el-dialog v-model="profileDialog" :title="editingId ? 'Edit Akun' : 'Tambah Akun'" width="560px" class="profile-dialog">
       <el-form label-width="120px">
         <el-form-item label="Nama Akun">
           <el-input v-model="editForm.name" placeholder="mis. SG-1 / Zoom-ID-6" />
         </el-form-item>
         <el-form-item label="Protokol">
-          <el-select v-model="editForm.proto" style="width: 220px">
+          <el-select v-model="editForm.proto" class="proto-select">
             <el-option v-for="p in protos" :key="p" :label="p" :value="p" />
           </el-select>
         </el-form-item>
@@ -226,7 +241,7 @@ const editForm = reactive({
   allow_insecure: true, tls: true, proxy: '', security: 'auto', game_mode: false,
 })
 
-const status = reactive({ running: false, profile: null, tun_name: null, socks_port: null, stats: null, routes: [], connected_at: null })
+const status = reactive({ running: false, desired: false, reconnecting: false, auto_reconnect: true, last_error: null, reconnect_count: 0, profile: null, tun_name: null, socks_port: null, stats: null, routes: [], connected_at: null })
 const stats = computed(() => ({
   tx_packets: status.stats?.tx_packets ?? 0,
   rx_packets: status.stats?.rx_packets ?? 0,
@@ -499,7 +514,6 @@ function toggle() {
   if (status.running) disconnect()
   else connect()
 }
-
 let clockTimer = null
 onMounted(async () => {
   await Promise.all([loadStatus(), loadProfiles()])
@@ -523,7 +537,7 @@ watch(() => status.stats, () => { drawSpark() })
 .dash {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 /* ---------- HERO ---------- */
@@ -532,21 +546,48 @@ watch(() => status.stats, () => { drawSpark() })
   overflow: hidden;
   border-radius: 22px;
   border: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(18, 24, 33, 0.72);
+  background: linear-gradient(180deg, rgba(22, 29, 42, 0.78), rgba(14, 19, 28, 0.72));
   backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.4s ease, box-shadow 0.4s ease;
+}
+
+.hero.on {
+  border-color: rgba(0, 230, 118, 0.18);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.32), 0 0 60px rgba(0, 230, 118, 0.06);
 }
 
 .hero-glow {
   position: absolute;
   inset: -40% -10% auto;
   height: 340px;
-  background: radial-gradient(closest-side, rgba(255, 82, 82, 0.16), transparent 70%);
+  background: radial-gradient(closest-side, rgba(255, 82, 82, 0.14), transparent 70%);
   filter: blur(10px);
-  transition: background 0.4s;
+  transition: background 0.5s ease;
+  pointer-events: none;
 }
 
 .hero-glow.on {
-  background: radial-gradient(closest-side, rgba(0, 230, 118, 0.20), transparent 70%);
+  background: radial-gradient(closest-side, rgba(0, 230, 118, 0.22), transparent 70%);
+  animation: glow-breathe 4.5s ease-in-out infinite;
+}
+
+@keyframes glow-breathe {
+  0%, 100% { opacity: 0.75; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 34px 34px;
+  mask-image: radial-gradient(ellipse at 50% 35%, rgba(0, 0, 0, 0.85), transparent 72%);
+  -webkit-mask-image: radial-gradient(ellipse at 50% 35%, rgba(0, 0, 0, 0.85), transparent 72%);
 }
 
 .hero-inner {
@@ -555,6 +596,7 @@ watch(() => status.stats, () => { drawSpark() })
   flex-direction: column;
   align-items: center;
   padding: 26px 20px 22px;
+  text-align: center;
 }
 
 .chip {
@@ -580,6 +622,20 @@ watch(() => status.stats, () => { drawSpark() })
   border: 1px solid rgba(0, 230, 118, 0.25);
 }
 
+.chip-warn {
+  background: rgba(255, 215, 64, 0.12);
+  color: #ffd740;
+  border: 1px solid rgba(255, 215, 64, 0.25);
+}
+
+.err-text {
+  color: #ff8a80;
+  max-width: 380px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .chip-dot {
   width: 6px;
   height: 6px;
@@ -588,29 +644,48 @@ watch(() => status.stats, () => { drawSpark() })
   box-shadow: 0 0 8px currentColor;
 }
 
+.chip-on .chip-dot {
+  animation: breathe 1.8s ease-in-out infinite;
+}
+
+.chip-warn .chip-dot {
+  animation: breathe 0.9s ease-in-out infinite;
+}
+
 .server-line {
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 12px;
   min-height: 22px;
   font-size: 13px;
   color: #cfd8e3;
+  max-width: 100%;
 }
 
 .server-name {
   font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .server-name.muted {
-  color: #56606b;
+  color: #5b6673;
   font-weight: 500;
 }
 
 .server-addr {
-  color: #56606b;
+  color: #5b6673;
   font-family: monospace;
   font-size: 11.5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .proto-badge {
@@ -620,15 +695,43 @@ watch(() => status.stats, () => { drawSpark() })
   padding: 3px 7px;
   border-radius: 6px;
   color: #0a0e14;
+  flex-shrink: 0;
 }
 
 .p-vless { background: #00bcd4; }
 .p-vmess { background: #7c4dff; color: #fff; }
 .p-trojan { background: #ff6e40; }
 
-.power {
+.power-wrap {
   position: relative;
   margin: 18px 0 14px;
+  display: grid;
+  place-items: center;
+  padding: 10px;
+}
+
+.power-wrap::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, rgba(108, 99, 255, 0.0), rgba(108, 99, 255, 0.35), rgba(0, 217, 255, 0.0) 55%, rgba(108, 99, 255, 0.35));
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  animation: spin 7s linear infinite;
+}
+
+.power-wrap.on::before {
+  opacity: 0.55;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.power {
+  position: relative;
+  z-index: 1;
   width: 138px;
   height: 138px;
   border-radius: 50%;
@@ -641,15 +744,15 @@ watch(() => status.stats, () => { drawSpark() })
   box-shadow:
     inset 0 0 0 1px rgba(255, 255, 255, 0.08),
     0 10px 34px rgba(0, 0, 0, 0.45);
-  transition: transform 0.15s, box-shadow 0.3s, background 0.3s;
+  transition: transform 0.18s ease, box-shadow 0.35s ease, background 0.35s ease, color 0.35s ease;
 }
 
 .power:hover:not(:disabled) {
-  transform: translateY(-2px);
+  transform: translateY(-3px) scale(1.02);
 }
 
 .power:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 
 .power:disabled {
@@ -657,13 +760,26 @@ watch(() => status.stats, () => { drawSpark() })
   cursor: wait;
 }
 
+.power svg {
+  filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.12));
+  transition: filter 0.35s ease;
+}
+
 .power.on {
   background: radial-gradient(circle at 30% 25%, #1d4d3c, #0f2a22 70%);
   box-shadow:
     inset 0 0 0 1px rgba(0, 230, 118, 0.35),
     0 0 0 8px rgba(0, 230, 118, 0.06),
-    0 0 40px rgba(0, 230, 118, 0.30);
+    0 0 44px rgba(0, 230, 118, 0.32);
   color: #00e676;
+}
+
+.power.on svg {
+  filter: drop-shadow(0 0 12px rgba(0, 230, 118, 0.65));
+}
+
+.power.busy svg {
+  animation: breathe 0.9s ease-in-out infinite;
 }
 
 .power .pulse {
@@ -672,11 +788,21 @@ watch(() => status.stats, () => { drawSpark() })
   border-radius: 50%;
   border: 1px solid rgba(0, 230, 118, 0.35);
   animation: pulse 2.4s ease-out infinite;
+  pointer-events: none;
+}
+
+.power .pulse-2 {
+  animation-delay: 1.2s;
 }
 
 @keyframes pulse {
   0% { transform: scale(0.92); opacity: 0.8; }
   100% { transform: scale(1.18); opacity: 0; }
+}
+
+@keyframes breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
 }
 
 .hero-meta {
@@ -685,7 +811,8 @@ watch(() => status.stats, () => { drawSpark() })
   justify-content: center;
   gap: 6px;
   font-size: 11.5px;
-  color: #56606b;
+  color: #5b6673;
+  max-width: 100%;
 }
 
 .hero-meta .dot {
@@ -726,18 +853,39 @@ watch(() => status.stats, () => { drawSpark() })
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
 }
 
 .stat-card {
+  position: relative;
+  overflow: hidden;
   border-radius: 16px;
   padding: 15px 16px 12px;
-  background: rgba(18, 24, 33, 0.72);
+  background: linear-gradient(180deg, rgba(22, 29, 42, 0.74), rgba(15, 20, 29, 0.68));
   border: 1px solid rgba(255, 255, 255, 0.07);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
   min-width: 0;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.stat-card::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(0, 217, 255, 0.35), transparent);
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.stat-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.13);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .stat-head {
@@ -823,9 +971,11 @@ watch(() => status.stats, () => { drawSpark() })
 .panel {
   border-radius: 16px;
   padding: 16px 18px;
-  background: rgba(18, 24, 33, 0.72);
+  background: linear-gradient(180deg, rgba(22, 29, 42, 0.74), rgba(15, 20, 29, 0.68));
   border: 1px solid rgba(255, 255, 255, 0.07);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-card);
 }
 
 .panel-head {
@@ -934,18 +1084,19 @@ watch(() => status.stats, () => { drawSpark() })
   border: 1px solid rgba(255, 255, 255, 0.06);
   background: rgba(255, 255, 255, 0.025);
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
+  transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
 
 .profile-item:hover {
   background: rgba(255, 255, 255, 0.045);
   border-color: rgba(255, 255, 255, 0.12);
+  transform: translateY(-1px);
 }
 
 .profile-item.active {
   border-color: rgba(0, 217, 255, 0.45);
   background: rgba(0, 217, 255, 0.06);
-  box-shadow: 0 0 0 1px rgba(0, 217, 255, 0.15) inset;
+  box-shadow: 0 0 0 1px rgba(0, 217, 255, 0.15) inset, 0 6px 20px rgba(0, 217, 255, 0.08);
 }
 
 .profile-info {
@@ -997,6 +1148,11 @@ watch(() => status.stats, () => { drawSpark() })
   flex: 1;
 }
 
+.proto-select {
+  width: 220px;
+  max-width: 100%;
+}
+
 @media (max-width: 1060px) {
   .stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1005,10 +1161,146 @@ watch(() => status.stats, () => { drawSpark() })
 
 @media (max-width: 760px) {
   .stats-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
+
   .grid-2 {
     grid-template-columns: 1fr;
+  }
+
+  .hero-inner {
+    padding: 20px 14px 18px;
+  }
+
+  .hero {
+    border-radius: 18px;
+  }
+
+  .power-wrap {
+    margin: 14px 0 12px;
+    padding: 8px;
+  }
+
+  .power {
+    width: 118px;
+    height: 118px;
+  }
+
+  .power svg {
+    width: 38px;
+    height: 38px;
+  }
+
+  .server-line {
+    font-size: 12.5px;
+    gap: 6px;
+  }
+
+  .err-text {
+    max-width: 100%;
+  }
+
+  .stat-card {
+    padding: 12px 12px 10px;
+    border-radius: 14px;
+  }
+
+  .stat-value {
+    font-size: 17px;
+  }
+
+  .stat-label {
+    font-size: 9px;
+    letter-spacing: 0.9px;
+  }
+
+  .stat-sub {
+    font-size: 10px;
+  }
+
+  .spark {
+    height: 34px;
+    margin-top: 8px;
+  }
+
+  .panel {
+    padding: 14px 12px;
+    border-radius: 14px;
+  }
+
+  .panel-head {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .panel-head h3 {
+    font-size: 14px;
+  }
+
+  .profile-item {
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding: 10px;
+  }
+
+  .profile-info {
+    flex: 1 1 calc(100% - 90px);
+  }
+
+  .profile-actions {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
+  .link-import {
+    flex-direction: column;
+  }
+
+  .link-import > :first-child {
+    flex: none;
+    width: 100%;
+  }
+
+  .link-import .el-button {
+    width: 100%;
+  }
+
+  .profile-dialog :deep(.el-form-item__content) .el-select,
+  .proto-select {
+    width: 100% !important;
+  }
+
+  .setup-hint {
+    font-size: 12px;
+    padding: 10px 12px;
+  }
+
+  .route-chip b {
+    font-size: 10.5px;
+  }
+}
+
+@media (max-width: 420px) {
+  .stat-value {
+    font-size: 15px;
+  }
+
+  .chip {
+    font-size: 9.5px;
+    letter-spacing: 1px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-glow.on,
+  .power-wrap::before,
+  .power .pulse,
+  .chip-dot,
+  .power.busy svg {
+    animation: none !important;
   }
 }
 </style>

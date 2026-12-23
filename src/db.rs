@@ -1,4 +1,4 @@
-//! Database SQLite (sqlx): admins, servers, settings (session secret).
+//! Database SQLite (sqlx): admins, profiles, settings (session secret, state VPN).
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -19,23 +19,6 @@ pub async fn init_db(path: &str) -> anyhow::Result<SqlitePool> {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             username TEXT UNIQUE NOT NULL,
             password_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )"#,
-    )
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"CREATE TABLE IF NOT EXISTS servers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            host TEXT NOT NULL,
-            port INTEGER NOT NULL DEFAULT 3030,
-            api_key TEXT NOT NULL,
-            use_https INTEGER NOT NULL DEFAULT 0,
-            config_path TEXT NOT NULL DEFAULT '/etc/sing-box/server.json',
-            log_path TEXT NOT NULL DEFAULT '/var/log/sing-box/access.log',
-            service_name TEXT NOT NULL DEFAULT 'sing-box',
             created_at TEXT NOT NULL
         )"#,
     )
@@ -75,27 +58,6 @@ pub async fn init_db(path: &str) -> anyhow::Result<SqlitePool> {
     .await?;
 
     Ok(pool)
-}
-
-/// Satu server terdaftar (baris tabel `servers`).
-#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize)]
-pub struct ServerRecord {
-    pub id: i64,
-    pub name: String,
-    pub host: String,
-    pub port: i64,
-    pub api_key: String,
-    pub use_https: i64,
-    pub config_path: String,
-    pub log_path: String,
-    pub service_name: String,
-    pub created_at: String,
-}
-
-impl ServerRecord {
-    pub fn https(&self) -> bool {
-        self.use_https != 0
-    }
 }
 
 pub async fn get_setting(pool: &SqlitePool, key: &str) -> Option<String> {
