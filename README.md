@@ -7,6 +7,10 @@ Panel manajemen VPN ala [s-ui](https://github.com/alireza0/s-ui) — backend
 ## Fitur
 
 - Multi-server: daftarkan VPS mana pun yang menjalankan core neocore-rs.
+- **Mode klien VPN lokal (TUN)**: jalankan neo-ui di PC sendiri — inbound
+  TUN (`neo0`) membawa trafik PC lewat TUN, outbound memakai akun dari server
+  VPN (vless/vmess/trojan WS/gRPC), rute bypass otomatis (LAN, IP server, DNS),
+  dikelola lewat halaman "VPN Lokal". Butuh root & `/dev/net/tun`.
 - Inbound management: vless / vmess / trojan di atas WebSocket atau gRPC.
 - User management: tambah/hapus user per inbound, UUID/password auto-generate.
 - Statistik traffic per-user dan per-inbound (V2Ray stats API).

@@ -41,7 +41,7 @@ pub struct OutboundInfo {
 }
 
 /// Tipe outbound yang didukung UI.
-pub const OUTBOUND_TYPES: &[&str] = &["direct", "block", "dns", "shadowsocks", "vmess", "vless", "trojan", "hysteria2", "tuic", "wireguard", "urltest"];
+pub const OUTBOUND_TYPES: &[&str] = &["direct", "block", "http", "socks", "dns", "shadowsocks", "vmess", "vless", "trojan", "hysteria2", "tuic", "wireguard", "urltest"];
 
 pub fn list_outbounds(cfg: &Value) -> Vec<OutboundInfo> {
     let Some(arr) = cfg.get("outbounds").and_then(|x| x.as_array()) else {
@@ -273,7 +273,7 @@ pub fn add_outbound(cfg: &mut Value, input: &OutboundInput) -> anyhow::Result<()
     let mut ob = json!({"type": input.kind, "tag": input.tag});
     let remote = matches!(
         input.kind.as_str(),
-        "shadowsocks" | "vmess" | "vless" | "trojan" | "hysteria2" | "tuic"
+        "http" | "socks" | "shadowsocks" | "vmess" | "vless" | "trojan" | "hysteria2" | "tuic"
     );
     if remote {
         let server = input.server.clone().filter(|s| !s.trim().is_empty());

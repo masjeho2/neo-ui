@@ -10,6 +10,7 @@
         router
       >
         <el-menu-item index="/">Dashboard</el-menu-item>
+        <el-menu-item index="/client">VPN Lokal</el-menu-item>
         <el-menu-item index="/servers">Server</el-menu-item>
         <el-menu-item index="/inbounds">Inbound</el-menu-item>
         <el-menu-item index="/outbounds">Outbound</el-menu-item>

@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+use crate::client::ClientManager;
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: SqlitePool,
@@ -12,6 +14,8 @@ pub struct AppState {
     pub secret: String,
     /// Kunci per-server agar read-modify-write config tidak saling menimpa.
     pub locks: Arc<Mutex<HashMap<i64, Arc<Mutex<()>>>>>,
+    /// Manajer koneksi VPN lokal (TUN + core klien).
+    pub client: Arc<ClientManager>,
 }
 
 impl AppState {
@@ -25,6 +29,7 @@ impl AppState {
             http,
             secret,
             locks: Arc::new(Mutex::new(HashMap::new())),
+            client: Arc::new(ClientManager::new()),
         }
     }
 

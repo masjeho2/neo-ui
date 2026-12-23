@@ -39,6 +39,16 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 
+# Core klien (neocore-rs): SOCKS5 -> trojan/vless/vmess WS/gRPC.
+onering-rs = { path = "../../xraymod/neocore-rs" }
+# TUN -> SOCKS5 (hev-socks5-tunnel; sumber C dibundel crate ini).
+tun2socks = "0.1.12"
+
+# Patch rustls (ekstensi 0xFF00 untuk SNI onering) — wajib di root package
+# supaya berlaku untuk dependency path onering-rs.
+[patch.crates-io]
+rustls = { path = "../../xraymod/neocore-rs/vendor/rustls" }
+
 [profile.release]
 lto = true
 strip = true

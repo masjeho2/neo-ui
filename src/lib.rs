@@ -1,6 +1,7 @@
 //! neo-ui — panel manajemen VPN di atas neocore-rs.
 
 pub mod auth;
+pub mod client;
 pub mod config;
 pub mod core_client;
 pub mod db;
@@ -61,6 +62,11 @@ pub fn build_router(state: AppState, static_dir: Option<String>) -> Router {
         )
         .route("/api/servers/{id}/stats", get(routes::server_ops::get_stats))
         .route("/api/servers/{id}/online", get(routes::server_ops::get_online))
+        .route("/api/client/status", get(routes::client::status))
+        .route("/api/client/connect", post(routes::client::connect))
+        .route("/api/client/disconnect", post(routes::client::disconnect))
+        .route("/api/client/profile/from-server", post(routes::client::profile_from_server))
+        .route("/api/client/parse-link", post(routes::client::parse_link))
         .layer(middleware::from_fn_with_state(
             (*st).clone(),
             routes::auth::require_auth,

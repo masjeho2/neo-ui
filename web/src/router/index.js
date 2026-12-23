@@ -7,6 +7,7 @@ const routes = [
     component: () => import('../layouts/Default.vue'),
     children: [
       { path: '', component: () => import('../pages/Dashboard.vue') },
+      { path: 'client', component: () => import('../pages/Client.vue') },
       { path: 'servers', component: () => import('../pages/Servers.vue') },
       { path: 'inbounds', component: () => import('../pages/Inbounds.vue') },
       { path: 'outbounds', component: () => import('../pages/Outbounds.vue') },

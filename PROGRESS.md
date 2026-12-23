@@ -126,3 +126,63 @@ user '>>>', alur normal, 5 add paralel) semua hijau.
       perlu diubah: cukup tulis config, core yang menjalankan.
 - [x] 3 unit test + E2E (direct/hysteria2/shadowsocks, validasi server
       wajib, tag duplikat, tipe tak dikenal, tag '/', delete).
+
+## Mode klien VPN lokal: TUN + route (2026-12-23)
+
+Arah proyek: neo-ui kini juga berjalan sebagai **klien VPN untuk PC lokal**
+(semua-in-one) — inbound **TUN** membawa trafik PC, **outbound** memakai akun
+dari server VPN (VLESS/VMess/Trojan WS/gRPC), dikelola lewat UI ala s-ui.
+Kemampuan mengelola server remote (agent 3030) tetap ada dan opsional.
+
+### Yang ditambahkan
+- [x] `Cargo.toml`: dependency `onering-rs` (path ke `neocore-rs`, core klien
+      SOCKS5 -> trojan/vless/vmess WS/gRPC) + `tun2socks` (hev-socks5-tunnel,
+      sumber C dibundel crate, membuka /dev/net/tun). Patch rustls vendor
+      (ekstensi 0xFF00 SNI onering) di root package.
+- [x] `src/client.rs`: `ClientManager` — connect/disconnect, profil akun,
+      pemetaan SNI ala Android (`onering:real:bug`, `plain:host`), YAML hev,
+      statistik TUN (`tx/rx packets/bytes`).
+- [x] Routing: tabel policy `40` berisi salinan rute bypass (LAN/connected,
+      IP server VPN /32, nameserver /32, loopback) + `default dev neo0`,
+      diaktifkan via `ip rule pref 200 lookup 40`. Rute bypass lebih spesifik
+      menang atas default TUN; koneksi core->server dan DNS tidak loop.
+      Semua perubahan dibalik saat disconnect / Drop.
+- [x] Routes API: `GET /api/client/status`, `POST /api/client/connect`,
+      `POST /api/client/disconnect`, `POST /api/client/profile/from-server`
+      (bangun profil dari akun user di config server terdaftar),
+      `POST /api/client/parse-link` (vless://, trojan://, vmess://).
+- [x] Frontend `Client.vue` (menu "VPN Lokal"): status/statistik TUN, rute
+      bypass, form profil (dari server / tempel link / manual), simpan profil
+      di browser, tombol Sambungkan/Putuskan.
+- [x] 13 unit test baru (core_sni, validate, socks_config, tun_yaml,
+      parse_route_line, NetOp revert, route ops, parser share link).
+      Total 23 test lulus.
+
+### Terverifikasi E2E (2026-12-23)
+- [x] Connect akun trojan nyata
+      (`trojan://...@support.zoom.us:443?type=ws&sni=...&allowInsecure=1`)
+      lewat `POST /api/client/parse-link` + `/api/client/connect`:
+      TUN `neo0` (10.0.0.2/32) muncul, rule `pref 200 lookup 40`, tabel 40
+      berisi bypass + `default dev neo0`.
+- [x] `curl https://ifconfig.me` lewat tunnel: IP keluar berubah dari
+      `140.213.114.248` (ISP lokal) menjadi `31.58.103.5` (server VPN).
+      Statistik TUN bergerak (tx 1056 paket/2.0 MB, rx 1007 paket/899 KB).
+- [x] `ip route get 93.184.216.34` -> `dev neo0 table 40`; rute bypass
+      (server IP /32, DNS, LAN, 127/8) tetap lewat jalur lama.
+- [x] Disconnect: rule 200 hilang, tabel 40 bersih, `neo0` hilang, IP publik
+      kembali `140.213.114.248`.
+- [x] 23 unit test lulus; release binary `target/release/neo-ui` 10.6 MB
+      (core klien + tun2socks ikut).
+
+### Batas / catatan
+- Butuh root / CAP_NET_ADMIN dan `/dev/net/tun`.
+- IPv6 belum didukung core klien (sama seperti aplikasi Android NeoVPN).
+- `from-server` memakai `host` server terdaftar sebagai address dan
+  `listen_port` inbound sebagai port — kalau server di belakang NAT/port
+  publik berbeda, edit manual di form.
+- Core server uji TIDAK boleh berjalan di mesin yang sama dengan mode klien
+  (koneksinya ke 127.0.0.1:port akan masuk TUN -> loop); di pemakaian nyata
+  server VPN ada di VPS terpisah dan IP-nya otomatis di-bypass.
+- `ip route add default dev neo0 table 40` mengikat nama `neo0`; kalau
+  interface lain dengan nama itu sudah ada, connect gagal (aman, rute dibalik).
+

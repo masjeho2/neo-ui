@@ -82,7 +82,7 @@ const blank = {
 const form = reactive({ ...blank })
 
 const remote = computed(() =>
-  ['shadowsocks', 'vmess', 'vless', 'trojan', 'hysteria2', 'tuic'].includes(form.kind)
+  ['http', 'socks', 'shadowsocks', 'vmess', 'vless', 'trojan', 'hysteria2', 'tuic'].includes(form.kind)
 )
 const needsPassword = computed(() =>
   ['shadowsocks', 'trojan', 'hysteria2', 'tuic'].includes(form.kind)
