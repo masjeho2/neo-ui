@@ -15,6 +15,11 @@
             <span class="server-name">{{ profileLabel }}</span>
             <span class="server-addr">{{ status.profile?.address }}:{{ status.profile?.port }}</span>
           </template>
+          <template v-else-if="activeProfile">
+            <span class="proto-badge" :class="protoClass(activeProfile.proto)">{{ protoLabel(activeProfile.proto) }}</span>
+            <span class="server-name muted">{{ activeProfile.name }}</span>
+            <span class="server-addr">{{ activeProfile.address }}:{{ activeProfile.port }}</span>
+          </template>
           <template v-else>
             <span class="server-name muted">Belum ada koneksi aktif</span>
           </template>
@@ -50,12 +55,11 @@
     </section>
 
     <!-- INDIKATOR PROFIL KOSONG -->
-    <section v-if="!status.running && !profile.secret" class="setup-hint">
+    <section v-if="!status.running && !profiles.length" class="setup-hint">
       <div class="hint-icon">!</div>
       <div>
-        <b>Profil akun belum diisi.</b> Tempel link <code>vless://</code> /
-        <code>trojan://</code> / <code>vmess://</code> di bawah, atau buka
-        <b>Profil Akun</b> untuk isi manual.
+        <b>Belum ada akun tersimpan.</b> Tempel link <code>vless://</code> /
+        <code>trojan://</code> / <code>vmess://</code> atau tambah akun manual di bawah.
       </div>
     </section>
 
@@ -100,81 +104,90 @@
       </div>
     </section>
 
-    <!-- AKSI CEPAT: import link -->
+    <!-- DAFTAR PROFIL / AKUN -->
     <section class="panel">
       <div class="panel-head">
         <div>
-          <h3>Tempel Link</h3>
-          <p>Import dari vless://, trojan://, atau vmess:// — atau isi manual di bawah.</p>
+          <h3>Akun Tersimpan</h3>
+          <p>Pilih akun untuk dipakai menyambung, atau tambah dari link / manual.</p>
         </div>
-      </div>
-      <div class="row-form">
-        <el-input v-model="link" placeholder="trojan://...  /  vless://...  /  vmess://..." />
-      </div>
-      <el-button type="primary" @click="fillFromLink" style="width: 100%">Import Link</el-button>
-    </section>
-
-    <!-- PROFIL MANUAL (collapsible) -->
-    <section class="panel" style="margin-bottom: 18px">
-      <div class="panel-head clickable" @click="showAdvanced = !showAdvanced">
-        <div>
-          <h3>Profil Akun</h3>
-          <p>
-            <template v-if="profile.address">
-              {{ profile.proto }} · {{ profile.address }}:{{ profile.port }}
-              <template v-if="profile.sni"> · SNI {{ profile.sni }}</template>
-            </template>
-            <template v-else-if="status.profile">
-              {{ status.profile.proto }} · {{ status.profile.address }}:{{ status.profile.port }}
-              <template v-if="status.profile.sni"> · SNI {{ status.profile.sni }}</template>
-              (dari sesi aktif)
-            </template>
-            <template v-else>Belum diisi — klik untuk membuka form.</template>
-          </p>
-        </div>
-        <span class="caret" :class="{ open: showAdvanced }">⌄</span>
+        <el-button type="primary" size="small" @click="openProfileDialog()">+ Tambah Akun</el-button>
       </div>
 
-      <div v-if="showAdvanced" class="profile-body">
-        <el-form label-width="120px">
-          <el-form-item label="Protokol">
-            <el-select v-model="profile.proto" style="width: 220px">
-              <el-option v-for="p in protos" :key="p" :label="p" :value="p" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="Server"><el-input v-model="profile.address" placeholder="IP / domain VPS" /></el-form-item>
-          <el-form-item label="Port"><el-input-number v-model="profile.port" :min="1" :max="65535" /></el-form-item>
-          <el-form-item :label="profile.proto.startsWith('trojan') ? 'Password' : 'UUID'">
-            <el-input v-model="profile.secret" show-password />
-          </el-form-item>
-          <el-form-item label="SNI">
-            <el-input v-model="profile.sni" placeholder="kosong = sama dengan address; bisa onering:real:bug" />
-          </el-form-item>
-          <el-form-item label="WS Host">
-            <el-input v-model="profile.ws_host" placeholder="kosong = default" />
-          </el-form-item>
-          <el-form-item :label="profile.proto.endsWith('-grpc') ? 'ServiceName' : 'WS Path'">
-            <el-input v-model="profile.path" :placeholder="profile.proto.endsWith('-grpc') ? 'id-6-vless-grpc' : '/vless-ws'" />
-          </el-form-item>
-          <el-form-item label="TLS">
-            <el-switch v-model="profile.tls" />
-            <span class="inline-hint">matikan untuk security=none</span>
-          </el-form-item>
-          <el-form-item label="Allow Insecure">
-            <el-switch v-model="profile.allow_insecure" />
-          </el-form-item>
-          <el-form-item label="Proxy (opsional)">
-            <el-input v-model="profile.proxy" placeholder="ip:port" />
-          </el-form-item>
-          <el-form-item label="Mode Game">
-            <el-switch v-model="profile.game_mode" />
-          </el-form-item>
-          <el-form-item>
-            <el-button @click="saveProfile">Simpan Profil</el-button>
-          </el-form-item>
-        </el-form>
+      <div v-if="profiles.length" class="profile-list">
+        <div
+          v-for="p in profiles"
+          :key="p.id"
+          class="profile-item"
+          :class="{ active: activeProfileId === p.id }"
+          @click="selectProfile(p)"
+        >
+          <span class="proto-badge" :class="protoClass(p.proto)">{{ protoLabel(p.proto) }}</span>
+          <div class="profile-info">
+            <div class="profile-name">{{ p.name }}</div>
+            <div class="profile-addr">{{ p.address }}:{{ p.port }}<template v-if="p.path"> · {{ p.path }}</template></div>
+          </div>
+          <div class="profile-actions" @click.stop>
+            <el-button size="small" type="success" plain :disabled="busy || status.running" @click="connectProfile(p)">Pakai</el-button>
+            <el-button size="small" plain @click="openProfileDialog(p)">Edit</el-button>
+            <el-button size="small" type="danger" plain @click="removeProfile(p)">Hapus</el-button>
+          </div>
+        </div>
+      </div>
+      <div v-else class="empty-profiles">
+        Belum ada akun tersimpan. Tempel link di bawah atau tambah manual.
+      </div>
+
+      <div class="link-import">
+        <el-input v-model="link" placeholder="Tempel link: trojan://... / vless://... / vmess://..." />
+        <el-button @click="importLink">Import</el-button>
       </div>
     </section>
+
+    <!-- DIALOG PROFIL -->
+    <el-dialog v-model="profileDialog" :title="editingId ? 'Edit Akun' : 'Tambah Akun'" width="560px">
+      <el-form label-width="120px">
+        <el-form-item label="Nama Akun">
+          <el-input v-model="editForm.name" placeholder="mis. SG-1 / Zoom-ID-6" />
+        </el-form-item>
+        <el-form-item label="Protokol">
+          <el-select v-model="editForm.proto" style="width: 220px">
+            <el-option v-for="p in protos" :key="p" :label="p" :value="p" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="Server"><el-input v-model="editForm.address" placeholder="IP / domain VPS" /></el-form-item>
+        <el-form-item label="Port"><el-input-number v-model="editForm.port" :min="1" :max="65535" /></el-form-item>
+        <el-form-item :label="editForm.proto.startsWith('trojan') ? 'Password' : 'UUID'">
+          <el-input v-model="editForm.secret" show-password />
+        </el-form-item>
+        <el-form-item label="SNI">
+          <el-input v-model="editForm.sni" placeholder="kosong = sama dengan address; bisa onering:real:bug" />
+        </el-form-item>
+        <el-form-item label="WS Host">
+          <el-input v-model="editForm.ws_host" placeholder="kosong = default" />
+        </el-form-item>
+        <el-form-item :label="editForm.proto.endsWith('-grpc') ? 'ServiceName' : 'WS Path'">
+          <el-input v-model="editForm.path" :placeholder="editForm.proto.endsWith('-grpc') ? 'id-6-vless-grpc' : '/vless-ws'" />
+        </el-form-item>
+        <el-form-item label="TLS">
+          <el-switch v-model="editForm.tls" />
+          <span class="inline-hint">matikan untuk security=none</span>
+        </el-form-item>
+        <el-form-item label="Allow Insecure">
+          <el-switch v-model="editForm.allow_insecure" />
+        </el-form-item>
+        <el-form-item label="Proxy (opsional)">
+          <el-input v-model="editForm.proxy" placeholder="ip:port" />
+        </el-form-item>
+        <el-form-item label="Mode Game">
+          <el-switch v-model="editForm.game_mode" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="profileDialog = false">Batal</el-button>
+        <el-button type="primary" :loading="savingProfile" @click="saveProfileDialog">Simpan</el-button>
+      </template>
+    </el-dialog>
 
     <!-- RUTE BYPASS -->
     <section v-if="status.running && status.routes?.length" class="panel">
@@ -200,11 +213,18 @@ import { ElMessage } from 'element-plus'
 import api, { errMsg } from '../api/client'
 
 const protos = ['vless', 'vmess', 'trojan', 'vless-grpc', 'vmess-grpc', 'trojan-grpc']
-const STORAGE_KEY = 'neo_client_profile'
 
 const link = ref('')
 const busy = ref(false)
-const showAdvanced = ref(false)
+const profiles = ref([])
+const activeProfileId = ref(null)
+const profileDialog = ref(false)
+const editingId = ref(null)
+const savingProfile = ref(false)
+const editForm = reactive({
+  name: '', proto: 'vless', secret: '', address: '', port: 443, sni: '', ws_host: '', path: '/vless-ws',
+  allow_insecure: true, tls: true, proxy: '', security: 'auto', game_mode: false,
+})
 
 const status = reactive({ running: false, profile: null, tun_name: null, socks_port: null, stats: null, routes: [], connected_at: null })
 const stats = computed(() => ({
@@ -214,11 +234,6 @@ const stats = computed(() => ({
   rx_bytes: status.stats?.rx_bytes ?? 0,
 }))
 
-const blank = {
-  proto: 'vless', secret: '', address: '', port: 443, sni: '', ws_host: '', path: '/vless-ws',
-  allow_insecure: true, tls: true, proxy: '', security: 'auto', game_mode: false,
-}
-const profile = reactive({ ...blank })
 
 // ---- kecepatan & grafik ----
 const speed = reactive({ tx: 0, rx: 0 })
@@ -278,6 +293,8 @@ function drawOne(el, data, color) {
   el.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${area}${line}</svg>`
 }
 
+const activeProfile = computed(() => profiles.value.find((p) => p.id === activeProfileId.value) || null)
+
 const ratioUp = computed(() => {
   const t = stats.value.tx_bytes + stats.value.rx_bytes
   if (!t) return 50
@@ -329,9 +346,87 @@ function protoClass(p) {
   return ''
 }
 
-function saveProfile() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(profile))
-  ElMessage.success('Profil disimpan di browser')
+async function loadProfiles() {
+  try {
+    const { data } = await api.get('/profiles')
+    profiles.value = data
+    if (!activeProfileId.value && data.length) activeProfileId.value = data[0].id
+    // pulihkan pilihan terakhir dari localStorage
+    const saved = Number(localStorage.getItem('neo_active_profile') || 0)
+    if (saved && data.some((p) => p.id === saved)) activeProfileId.value = saved
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  }
+}
+
+function selectProfile(p) {
+  activeProfileId.value = p.id
+  localStorage.setItem('neo_active_profile', String(p.id))
+}
+
+function openProfileDialog(p) {
+  if (p) {
+    editingId.value = p.id
+    Object.assign(editForm, {
+      name: p.name, proto: p.proto, secret: p.secret, address: p.address, port: p.port,
+      sni: p.sni || '', ws_host: p.ws_host || '', path: p.path || '',
+      allow_insecure: !!p.allow_insecure, tls: !!p.tls, proxy: p.proxy || '',
+      security: p.security || 'auto', game_mode: !!p.game_mode,
+    })
+  } else {
+    editingId.value = null
+    Object.assign(editForm, {
+      name: '', proto: 'vless', secret: '', address: '', port: 443, sni: '', ws_host: '', path: '/vless-ws',
+      allow_insecure: true, tls: true, proxy: '', security: 'auto', game_mode: false,
+    })
+  }
+  profileDialog.value = true
+}
+
+async function saveProfileDialog() {
+  savingProfile.value = true
+  try {
+    const body = { ...editForm }
+    if (editingId.value) {
+      await api.post(`/profiles/${editingId.value}`, body)
+      ElMessage.success('Akun diperbarui')
+    } else {
+      const { data } = await api.post('/profiles', body)
+      ElMessage.success('Akun disimpan')
+      if (data.id) activeProfileId.value = data.id
+    }
+    profileDialog.value = false
+    await loadProfiles()
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  } finally {
+    savingProfile.value = false
+  }
+}
+
+async function removeProfile(p) {
+  try {
+    await api.delete(`/profiles/${p.id}`)
+    ElMessage.success('Akun dihapus')
+    if (activeProfileId.value === p.id) activeProfileId.value = null
+    await loadProfiles()
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  }
+}
+
+async function connectProfile(p) {
+  busy.value = true
+  try {
+    selectProfile(p)
+    const { data } = await api.post(`/profiles/${p.id}/connect`)
+    if (data.status) Object.assign(status, data.status)
+    ElMessage.success(`Tersambung ke ${p.name}`)
+  } catch (e) {
+    ElMessage.error(errMsg(e))
+  } finally {
+    busy.value = false
+  }
 }
 
 async function loadStatus() {
@@ -348,23 +443,37 @@ async function loadStatus() {
   }
 }
 
-async function fillFromLink() {
+async function importLink() {
   try {
     const { data } = await api.post('/client/parse-link', { link: link.value })
-    Object.assign(profile, data.profile)
-    showAdvanced.value = true
-    ElMessage.success('Link di-import')
+    const pr = data.profile
+    editingId.value = null
+    Object.assign(editForm, {
+      name: pr.address || pr.proto,
+      proto: pr.proto, secret: pr.secret, address: pr.address, port: pr.port,
+      sni: pr.sni || '', ws_host: pr.ws_host || '', path: pr.path || '',
+      allow_insecure: !!pr.allow_insecure, tls: pr.tls !== false, proxy: pr.proxy || '',
+      security: pr.security || 'auto', game_mode: !!pr.game_mode,
+    })
+    profileDialog.value = true
+    link.value = ''
+    ElMessage.success('Link dibaca — simpan sebagai akun')
   } catch (e) {
     ElMessage.error(errMsg(e))
   }
 }
 
 async function connect() {
+  const p = profiles.value.find((x) => x.id === activeProfileId.value)
+  if (!p) {
+    ElMessage.warning('Pilih akun dulu (atau tambah akun baru)')
+    return
+  }
   busy.value = true
   try {
-    const { data } = await api.post('/client/connect', { profile: { ...profile } })
+    const { data } = await api.post(`/profiles/${p.id}/connect`)
     if (data.status) Object.assign(status, data.status)
-    ElMessage.success('VPN lokal tersambung')
+    ElMessage.success(`Tersambung ke ${p.name}`)
   } catch (e) {
     ElMessage.error(errMsg(e))
   } finally {
@@ -393,12 +502,7 @@ function toggle() {
 
 let clockTimer = null
 onMounted(async () => {
-  const saved = localStorage.getItem(STORAGE_KEY)
-  if (saved) {
-    try { Object.assign(profile, JSON.parse(saved)) } catch (_) {}
-  }
-  await loadStatus()
-  if (status.running) showAdvanced.value = false
+  await Promise.all([loadStatus(), loadProfiles()])
   await nextTick()
   drawSpark()
   // poll status tiap 1s untuk kecepatan real-time; UI lain 4s dari layout
@@ -812,6 +916,85 @@ watch(() => status.stats, () => { drawSpark() })
   font-size: 9.5px;
   color: #56606b;
   margin-top: 1px;
+}
+
+.profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.profile-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.025);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.profile-item:hover {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.profile-item.active {
+  border-color: rgba(0, 217, 255, 0.45);
+  background: rgba(0, 217, 255, 0.06);
+  box-shadow: 0 0 0 1px rgba(0, 217, 255, 0.15) inset;
+}
+
+.profile-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.profile-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.profile-addr {
+  font-size: 11px;
+  color: #56606b;
+  font-family: monospace;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.profile-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.empty-profiles {
+  padding: 18px;
+  text-align: center;
+  font-size: 12px;
+  color: #56606b;
+  border: 1px dashed rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  margin-bottom: 12px;
+}
+
+.link-import {
+  display: flex;
+  gap: 8px;
+}
+
+.link-import > :first-child {
+  flex: 1;
 }
 
 @media (max-width: 1060px) {

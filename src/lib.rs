@@ -67,6 +67,12 @@ pub fn build_router(state: AppState, static_dir: Option<String>) -> Router {
         .route("/api/client/disconnect", post(routes::client::disconnect))
         .route("/api/client/profile/from-server", post(routes::client::profile_from_server))
         .route("/api/client/parse-link", post(routes::client::parse_link))
+        .route("/api/profiles", get(routes::profiles::list_profiles).post(routes::profiles::create_profile))
+        .route(
+            "/api/profiles/{id}",
+            post(routes::profiles::update_profile).delete(routes::profiles::delete_profile),
+        )
+        .route("/api/profiles/{id}/connect", post(routes::profiles::connect_profile))
         .layer(middleware::from_fn_with_state(
             (*st).clone(),
             routes::auth::require_auth,

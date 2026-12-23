@@ -205,3 +205,19 @@ Kemampuan mengelola server remote (agent 3030) tetap ada dan opsional.
 - [x] Login & Pengaturan disesuaikan tema gelap.
 - [x] Verifikasi screenshot headless Chrome: login, dashboard terputus,
       dashboard tersambung (trafik nyata via trojan, sparkline bergerak).
+
+
+## Manajemen profil / akun (2026-12-23)
+
+- [x] Tabel `profiles` di SQLite (nama, proto, secret, address, port, sni,
+      ws_host, path, allow_insecure, tls, proxy, security, game_mode).
+- [x] API: GET/POST `/api/profiles`, POST/DELETE `/api/profiles/:id`,
+      POST `/api/profiles/:id/connect`.
+- [x] UI Dashboard: daftar "Akun Tersimpan" — klik untuk pilih, tombol
+      Pakai (langsung connect), Edit, Hapus; tombol "+ Tambah Akun"
+      (dialog manual) dan Import link (vless/trojan/vmess) yang langsung
+      membuka dialog prefilled.
+- [x] Pilihan akun terakhir dipulihkan dari localStorage; akun aktif
+      ditampilkan di hero saat terputus.
+- [x] 25 unit test lulus; E2E connect via profil tersimpan (IP keluar
+      31.58.103.5) dan disconnect bersih.

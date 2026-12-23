@@ -51,6 +51,29 @@ pub async fn init_db(path: &str) -> anyhow::Result<SqlitePool> {
     .execute(&pool)
     .await?;
 
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS profiles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            proto TEXT NOT NULL,
+            secret TEXT NOT NULL,
+            address TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            sni TEXT NOT NULL DEFAULT '',
+            ws_host TEXT NOT NULL DEFAULT '',
+            path TEXT NOT NULL DEFAULT '',
+            allow_insecure INTEGER NOT NULL DEFAULT 0,
+            tls INTEGER NOT NULL DEFAULT 1,
+            proxy TEXT NOT NULL DEFAULT '',
+            security TEXT NOT NULL DEFAULT 'auto',
+            game_mode INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+
     Ok(pool)
 }
 
