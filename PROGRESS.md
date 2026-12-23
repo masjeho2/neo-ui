@@ -77,3 +77,36 @@ IPs via `/api/monitoring/online-ips`.
 - Config disimpan di server core (panel tidak menyimpan config), panel hanya
   menyimpan daftar server + kredensial admin.
 - UI berbahasa Indonesia.
+
+## Audit 2026-12-23 (post-build)
+
+Review menyeluruh menemukan 20 temuan; semua yang penting diperbaiki:
+
+- [x] `mask_key` panic pada API key non-ASCII (char-boundary safe + test).
+- [x] Edit server 422: `ServerInput.use_https` bool -> i64 (DB integer).
+- [x] API key non-ASCII ditolak saat create (reqwest menolak header non-ASCII).
+- [x] api_key kosong = "jangan ubah" saat edit; '*' ditolak eksplisit.
+- [x] `sync_stats_inbounds` membuat blok experimental.v2ray_api.stats bila
+      belum ada (config baru tidak lagi kehilangan traffic stats).
+- [x] Tag inbound dengan '/' ditolak (delete via path param tidak bisa).
+- [x] Nama user dengan '>>>' ditolak (memecah parsing traffic).
+- [x] get_stats memakai splitn(4) sehingga nama user lama dengan '>>>'
+      tetap tampil.
+- [x] mutate_config pakai lock per-server (concurrent add tidak saling timpa;
+      diverifikasi 5 request paralel).
+- [x] stats listen tidak lagi hardcoded: dibaca dari
+      experimental.v2ray_api.listen di config core.
+- [x] write_config menjalankan sync_stats_inbounds.
+- [x] Login timing oracle: verify dummy hash saat username tidak ada.
+- [x] Frontend Servers.vue: api_key dikosongkan saat edit, use_https 0/1.
+
+Tes: 10 unit test + E2E regression (unicode key, edit server, tag '/',
+user '>>>', alur normal, 5 add paralel) semua hijau.
+
+## Sisa temuan audit (belum diperbaiki, prioritas rendah)
+
+- Token tidak bisa dicabut per-sesi (revoke); TTL 7 hari tetap valid setelah
+  ganti password.
+- Tidak ada rate limiting di /api/auth/login.
+- Port > 65535 / listen_port string di config lama ditampilkan 0 di UI.
+- Outbound belum dikelola panel (hanya inbound/user).

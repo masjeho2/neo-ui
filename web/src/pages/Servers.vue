@@ -25,7 +25,7 @@
         <el-form-item label="Host"><el-input v-model="form.host" placeholder="IP / domain VPS" /></el-form-item>
         <el-form-item label="Port Agent"><el-input-number v-model="form.port" :min="1" :max="65535" /></el-form-item>
         <el-form-item label="API Key"><el-input v-model="form.api_key" placeholder="dari /root/api/.server.key" /></el-form-item>
-        <el-form-item label="HTTPS"><el-switch v-model="form.use_https" /></el-form-item>
+        <el-form-item label="HTTPS"><el-switch v-model="form.use_https" :active-value="1" :inactive-value="0" /></el-form-item>
         <el-form-item label="Config Path"><el-input v-model="form.config_path" /></el-form-item>
         <el-form-item label="Log Path"><el-input v-model="form.log_path" /></el-form-item>
         <el-form-item label="Service"><el-input v-model="form.service_name" /></el-form-item>
@@ -49,7 +49,7 @@ const saving = ref(false)
 
 const blank = {
   id: null, name: '', host: '', port: 3030, api_key: '',
-  use_https: false, config_path: '/etc/sing-box/server.json',
+  use_https: 0, config_path: '/etc/sing-box/server.json',
   log_path: '/var/log/sing-box/access.log', service_name: 'sing-box',
 }
 const form = reactive({ ...blank })
@@ -57,7 +57,8 @@ const form = reactive({ ...blank })
 async function load() {
   try {
     const { data } = await api.get('/servers')
-    servers.value = data
+    // tampilkan sebagai boolean untuk el-switch
+    servers.value = data.map((s) => ({ ...s, _https: !!s.use_https }))
   } catch (e) {
     ElMessage.error(errMsg(e))
   }
@@ -65,11 +66,15 @@ async function load() {
 
 function openAdd() {
   Object.assign(form, blank)
+  form.use_https = 0
   dialog.value = true
 }
 
 function openEdit(row) {
   Object.assign(form, row)
+  form.use_https = row.use_https ? 1 : 0
+  // api_key kosong = jangan ubah (backend mempertahankan yang lama)
+  form.api_key = ''
   dialog.value = true
 }
 

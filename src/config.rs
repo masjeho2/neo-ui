@@ -133,6 +133,11 @@ pub fn add_inbound(cfg: &mut Value, input: &InboundInput) -> anyhow::Result<usiz
     if input.tag.trim().is_empty() {
         anyhow::bail!("tag wajib diisi");
     }
+    if input.tag.contains('/') {
+        // Tag dipakai sebagai path param saat delete; '/' membuat route tidak
+        // cocok sehingga inbound tidak bisa dihapus dari UI.
+        anyhow::bail!("tag tidak boleh mengandung '/'");
+    }
     if input.port == 0 {
         anyhow::bail!("port wajib 1..65535");
     }
@@ -209,6 +214,11 @@ pub fn add_user(
     if name.is_empty() {
         anyhow::bail!("nama user wajib diisi");
     }
+    // Nama dipakai di nama stat `user>>>NAME>>>traffic>>>uplink`; '>>>' akan
+    // memecah parsing traffic di UI dan bot.
+    if name.contains(">>>") {
+        anyhow::bail!("nama user tidak boleh mengandung '>>>'");
+    }
     // Nama duplikat di inbound mana pun akan menggabungkan counter stats.
     if list_users(cfg).iter().any(|u| u.name == name) {
         anyhow::bail!("nama user '{name}' sudah ada di server ini");
@@ -265,17 +275,27 @@ pub fn remove_user(cfg: &mut Value, name: &str) -> anyhow::Result<()> {
 }
 
 /// Tag semua inbound, untuk validasi `v2ray_api.stats.inbounds` saat inbound
-/// ditambah/dihapus.
+/// ditambah/dihapus. Blok experimental.v2ray_api.stats dibuat kalau belum ada,
+/// supaya config baru tetap mencatat traffic.
 pub fn sync_stats_inbounds(cfg: &mut Value) {
     let tags: Vec<Value> = list_inbounds(cfg).iter().map(|i| json!(i.tag)).collect();
-    if let Some(stats) = cfg
-        .get_mut("experimental")
-        .and_then(|e| e.get_mut("v2ray_api"))
-        .and_then(|v| v.get_mut("stats"))
-    {
-        stats["enabled"] = json!(true);
-        stats["inbounds"] = json!(tags);
+    if !cfg.get("experimental").map(|e| e.is_object()).unwrap_or(false) {
+        cfg["experimental"] = json!({});
     }
+    let exp = cfg.get_mut("experimental").unwrap();
+    if !exp.get("v2ray_api").map(|v| v.is_object()).unwrap_or(false) {
+        exp["v2ray_api"] = json!({});
+    }
+    let api = exp.get_mut("v2ray_api").unwrap();
+    if api.get("listen").and_then(|l| l.as_str()).unwrap_or("").is_empty() {
+        api["listen"] = json!("127.0.0.1:8080");
+    }
+    if !api.get("stats").map(|s| s.is_object()).unwrap_or(false) {
+        api["stats"] = json!({});
+    }
+    let stats = api.get_mut("stats").unwrap();
+    stats["enabled"] = json!(true);
+    stats["inbounds"] = json!(tags);
 }
 
 fn str_field(v: &Value, key: &str) -> String {
@@ -360,5 +380,38 @@ mod tests {
         let text = c.to_string();
         assert!(text.contains("/var/log/x.log"));
         assert!(text.contains("experimental"));
+    }
+
+    #[test]
+    fn stats_block_created_when_missing() {
+        let mut c = parse_config(r#"{"inbounds":[{"type":"vless","tag":"a","listen_port":1,"users":[]}]}"#).unwrap();
+        sync_stats_inbounds(&mut c);
+        let s = &c["experimental"]["v2ray_api"]["stats"];
+        assert_eq!(s["enabled"], json!(true));
+        assert_eq!(s["inbounds"], json!(["a"]));
+        assert_eq!(c["experimental"]["v2ray_api"]["listen"], json!("127.0.0.1:8080"));
+    }
+
+    #[test]
+    fn tag_with_slash_rejected() {
+        let mut c = cfg();
+        let input = InboundInput {
+            tag: "a/b".into(),
+            kind: "vless".into(),
+            listen: None,
+            port: 12345,
+            transport: Some("ws".into()),
+            path: None,
+            service_name: None,
+            early_data: None,
+        };
+        assert!(add_inbound(&mut c, &input).is_err());
+    }
+
+    #[test]
+    fn user_with_separator_rejected() {
+        let mut c = cfg();
+        assert!(add_user(&mut c, "vless-in", "a>>>b", None, None).is_err());
+        assert!(add_user(&mut c, "vless-in", "siti", None, None).is_ok());
     }
 }

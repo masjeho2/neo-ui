@@ -17,8 +17,10 @@ pub struct ServerInput {
     #[serde(default = "default_port")]
     pub port: i64,
     pub api_key: String,
+    // DB menyimpan 0/1 (INTEGER) dan frontend mengedit baris hasil list,
+    // jadi terima i64 agar edit tidak 422.
     #[serde(default)]
-    pub use_https: bool,
+    pub use_https: i64,
     #[serde(default = "default_config_path")]
     pub config_path: String,
     #[serde(default = "default_log_path")]
@@ -51,8 +53,19 @@ impl ServerInput {
         if !(1..=65535).contains(&self.port) {
             return Err("port agent 1..65535".into());
         }
-        if self.api_key.len() < 8 {
-            return Err("API key tidak valid (minimal 8 karakter)".into());
+        // API key dikirim sebagai HTTP header X-API-Key; reqwest menolak
+        // header non-ASCII, jadi validasi di sini (bukan saat pemanggilan).
+        if !self.api_key.is_ascii() {
+            return Err("API key hanya boleh karakter ASCII".into());
+        }
+        // Key kosong hanya sah untuk UPDATE (artinya "jangan ubah");
+        // create memeriksa kehadirannya sendiri. Key ber '*' ditolak agar
+        // tidak tertukar dengan nilai mask dari list.
+        if !self.api_key.is_empty() && self.api_key.len() < 8 {
+            return Err("API key minimal 8 karakter".into());
+        }
+        if self.api_key.contains('*') {
+            return Err("API key tidak boleh mengandung '*'".into());
         }
         Ok(())
     }
@@ -79,6 +92,9 @@ pub async fn create_server(
     Json(body): Json<ServerInput>,
 ) -> ApiResult<serde_json::Value> {
     body.validate().map_err(bad)?;
+    if body.api_key.is_empty() {
+        return Err(bad("API key wajib diisi untuk server baru"));
+    }
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO servers (name, host, port, api_key, use_https, config_path, log_path, service_name, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
@@ -104,7 +120,7 @@ pub async fn update_server(
     Json(body): Json<ServerInput>,
 ) -> ApiResult<serde_json::Value> {
     body.validate().map_err(bad)?;
-    // API key kosong/bermasker berarti "jangan ubah".
+    // API key kosong = "jangan ubah" (sudah divalidasi ASCII & tanpa '*').
     let existing: Option<String> = sqlx::query_scalar("SELECT api_key FROM servers WHERE id = ?")
         .bind(id)
         .fetch_optional(&st.db)
@@ -113,7 +129,7 @@ pub async fn update_server(
     let Some(old_key) = existing else {
         return Err(not_found("server tidak ditemukan"));
     };
-    let key = if body.api_key.len() < 8 || body.api_key.contains('*') {
+    let key = if body.api_key.is_empty() {
         old_key
     } else {
         body.api_key
@@ -177,10 +193,30 @@ pub async fn load_server(st: &AppState, id: i64) -> Result<ServerRecord, crate::
 }
 
 fn mask_key(k: &str) -> String {
-    if k.len() <= 8 {
+    // Char-boundary safe: slicing byte di k.len()-4 bisa panic untuk
+    // non-ASCII dan menggulingkan seluruh endpoint list/dashboard.
+    let chars: Vec<char> = k.chars().collect();
+    if chars.len() <= 8 {
         return "********".into();
     }
-    format!("{}********{}", &k[..4], &k[k.len() - 4..])
+    let head: String = chars.iter().take(4).collect();
+    let tail: String = chars.iter().rev().take(4).rev().collect();
+    format!("{head}********{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_key_unicode_safe() {
+        assert_eq!(mask_key("0123456789abcdef"), "0123********cdef");
+        assert_eq!(mask_key("short"), "********");
+        // non-ASCII: tidak panic, hasil punya panjang wajar
+        let m = mask_key("aééééééééé");
+        assert!(m.contains('*'));
+        assert!(!m.is_empty());
+    }
 }
 
 fn now() -> String {

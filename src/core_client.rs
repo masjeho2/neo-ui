@@ -110,10 +110,17 @@ impl CoreClient {
 
     /// POST /api/exec — query stats V2Ray (dijawab langsung oleh core).
     /// `pattern` mis. "user>>>" (semua user) atau "inbound>>>".
-    pub async fn query_stats(&self, pattern: &str) -> anyhow::Result<Vec<StatEntry>> {
+    /// `stats_listen` alamat v2ray_api di server (bukan default agent),
+    /// karena core bisa dijalankan dengan --stats berbeda.
+    pub async fn query_stats(&self, pattern: &str, stats_listen: &str) -> anyhow::Result<Vec<StatEntry>> {
+        let listen = if stats_listen.trim().is_empty() {
+            "127.0.0.1:8080"
+        } else {
+            stats_listen
+        };
         let cmd = format!(
             "grpcurl -plaintext -d '{{\"pattern\":\"{pattern}\",\"reset\":false}}' \
-             127.0.0.1:8080 v2ray.core.app.stats.command.StatsService/QueryStats"
+             {listen} v2ray.core.app.stats.command.StatsService/QueryStats"
         );
         let body = serde_json::json!({"command": cmd});
         let resp = self.post_json("/api/exec", &body).await?;

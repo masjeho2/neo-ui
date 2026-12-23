@@ -19,6 +19,10 @@ pub fn hash_password(password: &str) -> anyhow::Result<String> {
     Ok(hash.to_string())
 }
 
+/// Hash argon2 dari password acak, dipakai untuk menahan waktu respons saat
+/// username tidak ada (mencegah enumerasi username lewat timing).
+pub const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$NTZlNjE1NjY2MTYyNjQ2NjY$xNf3t2T2T0Z9u3P1oQeFyA";
+
 pub fn verify_password(password: &str, hash: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(hash) else {
         return false;

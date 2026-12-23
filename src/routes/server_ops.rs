@@ -41,9 +41,12 @@ pub async fn write_config(
 ) -> ApiResult<serde_json::Value> {
     let content = body.get("content").and_then(|v| v.as_str()).ok_or_else(|| bad("'content' wajib"))?;
     // Validasi dulu agar config rusak tidak pernah ditulis ke server.
-    let _ = config::parse_config(content).map_err(internal)?;
+    let mut cfg = config::parse_config(content).map_err(internal)?;
+    // Pastikan blok stats tetap ada & sinkron, agar traffic tidak mati.
+    config::sync_stats_inbounds(&mut cfg);
+    let out = serde_json::to_string_pretty(&cfg).map_err(|e| internal(e.into()))?;
     let (client, srv) = client_for(&st, id).await?;
-    client.write_file(&srv.config_path, content).await.map_err(internal)?;
+    client.write_file(&srv.config_path, &out).await.map_err(internal)?;
     client.service_restart(&srv.service_name).await.map_err(internal)?;
     Ok(Json(json!({ "success": true })))
 }
@@ -120,17 +123,38 @@ pub async fn restart_service(State(st): State<AppState>, Path(id): Path<i64>) ->
 
 /// GET /api/servers/:id/stats -> traffic per user + per inbound.
 pub async fn get_stats(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<serde_json::Value> {
-    let (client, _srv) = client_for(&st, id).await?;
-    let entries = client.query_stats("").await.map_err(internal)?;
+    let (client, srv) = client_for(&st, id).await?;
+    // Alamat stats API dibaca dari config core (bisa beda dari default).
+    let stats_listen = client
+        .read_file(&srv.config_path)
+        .await
+        .ok()
+        .and_then(|t| config::parse_config(&t).ok())
+        .and_then(|cfg| {
+            cfg.get("experimental")?
+                .get("v2ray_api")?
+                .get("listen")?
+                .as_str()
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    let entries = client
+        .query_stats("", &stats_listen)
+        .await
+        .map_err(internal)?;
     let mut users: HashMap<String, (u64, u64)> = HashMap::new();
     let mut inbounds: HashMap<String, (u64, u64)> = HashMap::new();
     for e in entries {
-        // user>>>NAME>>>traffic>>>uplink|downlink
-        let parts: Vec<&str> = e.name.split(">>>").collect();
-        if parts.len() != 4 {
+        // user>>>NAME>>>traffic>>>uplink|downlink — splitn(4) karena nama
+        // user lama bisa mengandung '>>>'.
+        let mut it = e.name.splitn(4, ">>>");
+        let res = it.next().unwrap_or("");
+        let tag = it.next().unwrap_or("");
+        let _mid = it.next().unwrap_or("");
+        let dir = it.next().unwrap_or("");
+        if tag.is_empty() || dir.is_empty() {
             continue;
         }
-        let (res, tag, dir) = (parts[0], parts[1], parts[3]);
         match res {
             "user" => {
                 let slot = users.entry(tag.to_string()).or_insert((0, 0));
@@ -215,6 +239,10 @@ async fn mutate_config<F>(st: &AppState, id: i64, f: F) -> ApiResult<serde_json:
 where
     F: FnOnce(&mut serde_json::Value) -> anyhow::Result<()>,
 {
+    // Satu read-modify-write per server: request bersamaan tidak saling
+    // menimpa perubahan.
+    let lock = st.server_lock(id).await;
+    let _guard = lock.lock().await;
     let (client, srv) = client_for(st, id).await?;
     let text = client.read_file(&srv.config_path).await.map_err(internal)?;
     let mut cfg = config::parse_config(&text).map_err(internal)?;

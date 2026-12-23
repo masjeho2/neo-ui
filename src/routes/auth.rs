@@ -33,6 +33,9 @@ pub async fn login(
             .await
             .map_err(|e| internal(e.into()))?;
     let Some((id, hash)) = row else {
+        // Jalankan argon2 pada hash dummy agar response time sama dengan
+        // user yang ada (cegah enumerasi username lewat timing).
+        auth::verify_password(&body.password, auth::DUMMY_HASH);
         return Err(ApiError(axum::http::StatusCode::UNAUTHORIZED, "username/password salah".into()));
     };
     if !auth::verify_password(&body.password, &hash) {
