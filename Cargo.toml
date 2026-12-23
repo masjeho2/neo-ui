@@ -1,0 +1,44 @@
+[package]
+name = "neo-ui"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "neo_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "neo-ui"
+path = "src/main.rs"
+
+[dependencies]
+# Util
+anyhow = "1.0.105"
+base64 = "0.22.1"
+
+# Auth
+argon2 = "0.6"
+hmac = "0.12"
+sha2 = "0.10"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+rand = "0.9"
+
+# Web
+axum = "0.8.9"
+tokio = { version = "1.54.1", features = ["full"] }
+tower-http = { version = "0.7.1", features = ["fs", "cors"] }
+
+# HTTP client (agent core)
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+
+# DB
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "derive"] }
+
+# Serialisasi
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+
+[profile.release]
+lto = true
+strip = true

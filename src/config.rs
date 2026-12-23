@@ -1,0 +1,364 @@
+//! Parsing & modifikasi config JSON gaya sing-box (format yang dibaca
+//! `onering-server`).
+//!
+//! Panel tidak menyimpan config: setiap request baca dari core, ubah dengan
+//! `serde_json::Value` (field yang tidak dikenal tetap utuh), lalu tulis balik.
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// Ringkasan inbound untuk tabel UI.
+#[derive(Debug, Clone, Serialize)]
+pub struct InboundInfo {
+    pub index: usize,
+    pub tag: String,
+    pub kind: String,
+    pub listen: String,
+    pub port: u16,
+    pub transport: String,
+    pub path: Option<String>,
+    pub service_name: Option<String>,
+    pub user_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UserInfo {
+    pub inbound_tag: String,
+    pub name: String,
+    pub credential: String,
+    pub credential_type: String,
+}
+
+/// Muat config, kembalikan array inbounds (error kalau bukan JSON/objek).
+pub fn parse_config(text: &str) -> anyhow::Result<Value> {
+    let v: Value = serde_json::from_str(text).context("config bukan JSON valid")?;
+    if !v.is_object() {
+        anyhow::bail!("config harus objek JSON");
+    }
+    if v.get("inbounds").and_then(|x| x.as_array()).is_none() {
+        anyhow::bail!("config tidak punya array 'inbounds'");
+    }
+    Ok(v)
+}
+
+pub fn list_inbounds(cfg: &Value) -> Vec<InboundInfo> {
+    let Some(arr) = cfg.get("inbounds").and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .enumerate()
+        .map(|(index, inb)| {
+            let transport_obj = inb.get("transport");
+            let transport = transport_obj
+                .and_then(|t| t.get("type"))
+                .and_then(|t| t.as_str())
+                .unwrap_or("tcp")
+                .to_string();
+            InboundInfo {
+                index,
+                tag: str_field(inb, "tag"),
+                kind: str_field(inb, "type"),
+                listen: str_field(inb, "listen"),
+                port: inb.get("listen_port").and_then(|v| v.as_u64()).unwrap_or(0) as u16,
+                transport,
+                path: transport_obj
+                    .and_then(|t| t.get("path"))
+                    .and_then(|t| t.as_str())
+                    .map(str::to_string),
+                service_name: transport_obj
+                    .and_then(|t| t.get("service_name"))
+                    .and_then(|t| t.as_str())
+                    .map(str::to_string),
+                user_count: inb
+                    .get("users")
+                    .and_then(|u| u.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0),
+            }
+        })
+        .collect()
+}
+
+pub fn list_users(cfg: &Value) -> Vec<UserInfo> {
+    let mut out = Vec::new();
+    let Some(arr) = cfg.get("inbounds").and_then(|x| x.as_array()) else {
+        return out;
+    };
+    for inb in arr {
+        let tag = str_field(inb, "tag");
+        let kind = str_field(inb, "type");
+        let Some(users) = inb.get("users").and_then(|u| u.as_array()) else {
+            continue;
+        };
+        for u in users {
+            let (cred, ctype) = if let Some(pw) = u.get("password").and_then(|v| v.as_str()) {
+                (pw.to_string(), "password".to_string())
+            } else {
+                (
+                    u.get("uuid").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    "uuid".to_string(),
+                )
+            };
+            let name = u.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // User tanpa name tidak bisa dihitung per-user oleh core; tetap
+            // tampilkan dengan penanda agar admin tahu.
+            let name = if name.is_empty() { format!("(tanpa-nama-{tag}-{kind})") } else { name };
+            out.push(UserInfo {
+                inbound_tag: tag.clone(),
+                name,
+                credential: cred,
+                credential_type: ctype,
+            });
+        }
+    }
+    out
+}
+
+/// Body untuk membuat/mengubah inbound dari UI.
+#[derive(Debug, Deserialize)]
+pub struct InboundInput {
+    pub tag: String,
+    pub kind: String,
+    pub listen: Option<String>,
+    pub port: u16,
+    pub transport: Option<String>,
+    pub path: Option<String>,
+    pub service_name: Option<String>,
+    pub early_data: Option<bool>,
+}
+
+/// Tambah inbound baru ke config. Tag unik wajib.
+pub fn add_inbound(cfg: &mut Value, input: &InboundInput) -> anyhow::Result<usize> {
+    if input.tag.trim().is_empty() {
+        anyhow::bail!("tag wajib diisi");
+    }
+    if input.port == 0 {
+        anyhow::bail!("port wajib 1..65535");
+    }
+    if !matches!(input.kind.as_str(), "vmess" | "vless" | "trojan") {
+        anyhow::bail!("protokol harus vmess/vless/trojan");
+    }
+    let arr = cfg
+        .get_mut("inbounds")
+        .and_then(|x| x.as_array_mut())
+        .context("'inbounds' bukan array")?;
+    if arr
+        .iter()
+        .any(|i| i.get("tag").and_then(|t| t.as_str()) == Some(input.tag.as_str()))
+    {
+        anyhow::bail!("tag '{}' sudah dipakai", input.tag);
+    }
+    if arr.iter().any(|i| i.get("listen_port").and_then(|v| v.as_u64()) == Some(input.port as u64)) {
+        anyhow::bail!("port {} sudah dipakai inbound lain", input.port);
+    }
+    let transport = input.transport.as_deref().unwrap_or("ws");
+    let mut inb = json!({
+        "type": input.kind,
+        "tag": input.tag,
+        "listen": input.listen.as_deref().unwrap_or("0.0.0.0"),
+        "listen_port": input.port,
+        "users": []
+    });
+    match transport {
+        "grpc" => {
+            let svc = input
+                .service_name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("{}-grpc", input.tag));
+            inb["transport"] = json!({"type": "grpc", "service_name": svc});
+        }
+        _ => {
+            let path = input
+                .path
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("/{}", input.tag));
+            inb["transport"] = json!({"type": "ws", "path": path});
+        }
+    }
+    arr.push(inb);
+    Ok(arr.len() - 1)
+}
+
+/// Hapus inbound berdasarkan tag.
+pub fn remove_inbound(cfg: &mut Value, tag: &str) -> anyhow::Result<()> {
+    let arr = cfg
+        .get_mut("inbounds")
+        .and_then(|x| x.as_array_mut())
+        .context("'inbounds' bukan array")?;
+    let before = arr.len();
+    arr.retain(|i| i.get("tag").and_then(|t| t.as_str()) != Some(tag));
+    if arr.len() == before {
+        anyhow::bail!("inbound '{tag}' tidak ditemukan");
+    }
+    Ok(())
+}
+
+/// Tambah user ke inbound. UUID/password dibuat kalau tidak diberikan.
+/// Nama user wajib unik per server (dipakai sebagai kunci counter stats).
+pub fn add_user(
+    cfg: &mut Value,
+    inbound_tag: &str,
+    name: &str,
+    uuid: Option<&str>,
+    password: Option<&str>,
+) -> anyhow::Result<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        anyhow::bail!("nama user wajib diisi");
+    }
+    // Nama duplikat di inbound mana pun akan menggabungkan counter stats.
+    if list_users(cfg).iter().any(|u| u.name == name) {
+        anyhow::bail!("nama user '{name}' sudah ada di server ini");
+    }
+    let arr = cfg
+        .get_mut("inbounds")
+        .and_then(|x| x.as_array_mut())
+        .context("'inbounds' bukan array")?;
+    let Some(inb) = arr
+        .iter_mut()
+        .find(|i| i.get("tag").and_then(|t| t.as_str()) == Some(inbound_tag))
+    else {
+        anyhow::bail!("inbound '{inbound_tag}' tidak ditemukan");
+    };
+    let kind = str_field(inb, "type");
+    let entry = match kind.as_str() {
+        "trojan" => {
+            let pw = password.map(str::to_string).unwrap_or_else(random_token);
+            json!({"name": name, "password": pw})
+        }
+        "vmess" | "vless" => {
+            let id = uuid.map(str::to_string).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            json!({"name": name, "uuid": id})
+        }
+        other => anyhow::bail!("protokol '{other}' belum didukung"),
+    };
+    if !inb.get("users").map(|u| u.is_array()).unwrap_or(false) {
+        inb["users"] = json!([]);
+    }
+    inb["users"].as_array_mut().unwrap().push(entry);
+    Ok(())
+}
+
+/// Hapus user berdasarkan nama.
+pub fn remove_user(cfg: &mut Value, name: &str) -> anyhow::Result<()> {
+    let arr = cfg
+        .get_mut("inbounds")
+        .and_then(|x| x.as_array_mut())
+        .context("'inbounds' bukan array")?;
+    let mut found = false;
+    for inb in arr.iter_mut() {
+        if let Some(users) = inb.get_mut("users").and_then(|u| u.as_array_mut()) {
+            let before = users.len();
+            users.retain(|u| u.get("name").and_then(|n| n.as_str()) != Some(name));
+            if users.len() != before {
+                found = true;
+            }
+        }
+    }
+    if !found {
+        anyhow::bail!("user '{name}' tidak ditemukan");
+    }
+    Ok(())
+}
+
+/// Tag semua inbound, untuk validasi `v2ray_api.stats.inbounds` saat inbound
+/// ditambah/dihapus.
+pub fn sync_stats_inbounds(cfg: &mut Value) {
+    let tags: Vec<Value> = list_inbounds(cfg).iter().map(|i| json!(i.tag)).collect();
+    if let Some(stats) = cfg
+        .get_mut("experimental")
+        .and_then(|e| e.get_mut("v2ray_api"))
+        .and_then(|v| v.get_mut("stats"))
+    {
+        stats["enabled"] = json!(true);
+        stats["inbounds"] = json!(tags);
+    }
+}
+
+fn str_field(v: &Value, key: &str) -> String {
+    v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string()
+}
+
+fn random_token() -> String {
+    use rand::RngCore;
+    let mut b = [0u8; 16];
+    rand::rng().fill_bytes(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> Value {
+        parse_config(
+            r#"{"inbounds":[
+                {"type":"vless","tag":"vless-in","listen":"0.0.0.0","listen_port":10002,
+                 "users":[{"name":"budi","uuid":"11111111-1111-1111-1111-111111111111"}],
+                 "transport":{"type":"ws","path":"/vless-ws"}},
+                {"type":"trojan","tag":"trojan-in","listen_port":10003,"users":[],
+                 "transport":{"type":"grpc","service_name":"trojan-grpc"}}
+            ],"experimental":{"v2ray_api":{"listen":"127.0.0.1:8080","stats":{"enabled":true,"inbounds":[]}}}}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn lists_inbounds_and_users() {
+        let c = cfg();
+        let inb = list_inbounds(&c);
+        assert_eq!(inb.len(), 2);
+        assert_eq!(inb[0].transport, "ws");
+        assert_eq!(inb[1].service_name.as_deref(), Some("trojan-grpc"));
+        assert_eq!(inb[0].user_count, 1);
+        let users = list_users(&c);
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].name, "budi");
+        assert_eq!(users[0].credential_type, "uuid");
+    }
+
+    #[test]
+    fn add_inbound_and_user() {
+        let mut c = cfg();
+        let input = InboundInput {
+            tag: "vmess-in".into(),
+            kind: "vmess".into(),
+            listen: None,
+            port: 10001,
+            transport: Some("ws".into()),
+            path: Some("/vmess".into()),
+            service_name: None,
+            early_data: None,
+        };
+        add_inbound(&mut c, &input).unwrap();
+        assert!(add_inbound(&mut c, &input).is_err(), "tag duplikat harus ditolak");
+        add_user(&mut c, "vmess-in", "siti", None, None).unwrap();
+        assert!(add_user(&mut c, "vmess-in", "siti", None, None).is_err());
+        let u = list_users(&c);
+        assert_eq!(u.len(), 2);
+        sync_stats_inbounds(&mut c);
+        assert_eq!(c["experimental"]["v2ray_api"]["stats"]["inbounds"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn remove_inbound_and_user() {
+        let mut c = cfg();
+        remove_user(&mut c, "budi").unwrap();
+        assert!(list_users(&c).is_empty());
+        remove_inbound(&mut c, "trojan-in").unwrap();
+        assert_eq!(list_inbounds(&c).len(), 1);
+        assert!(remove_inbound(&mut c, "nope").is_err());
+    }
+
+    #[test]
+    fn unknown_fields_preserved() {
+        let mut c = cfg();
+        c["log"] = json!({"output": "/var/log/x.log"});
+        let text = c.to_string();
+        assert!(text.contains("/var/log/x.log"));
+        assert!(text.contains("experimental"));
+    }
+}
