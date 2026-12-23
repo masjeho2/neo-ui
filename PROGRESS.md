@@ -120,7 +120,9 @@ user '>>>', alur normal, 5 add paralel) semua hijau.
 - [x] Routes: GET/POST /api/servers/:id/outbounds,
       DELETE /api/servers/:id/outbounds/:tag.
 - [x] Frontend Outbounds.vue: tabel, form adaptif per tipe (SS method
-      dropdown, dsb), catatan bahwa core onering-server saat ini hanya
-      memproses inbounds (outbound disimpan di config, JSON valid).
+      dropdown, dsb).
+- [x] UPDATE: core neocore-rs kini MEMPROSES outbounds (direct/block/http/
+      socks + routing rules) — lihat PROGRESS.md neocore-rs. Panel tidak
+      perlu diubah: cukup tulis config, core yang menjalankan.
 - [x] 3 unit test + E2E (direct/hysteria2/shadowsocks, validasi server
       wajib, tag duplikat, tipe tak dikenal, tag '/', delete).

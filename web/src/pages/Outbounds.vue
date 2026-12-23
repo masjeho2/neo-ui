@@ -11,7 +11,7 @@
     </div>
 
     <el-alert v-if="serverId" type="info" :closable="false" style="margin-bottom: 12px"
-      title="Catatan: core onering-server saat ini hanya memproses inbounds. Outbound disimpan di config (JSON valid, tidak merusak) dan berlaku saat core mendukungnya." />
+      title="Didukung core: direct, block, http & socks (TCP). Tipe lain tersimpan di config dan berlaku saat core mendukungnya. UDP lewat proxy belum didukung (fallback direct)." />
 
     <el-table :data="outbounds" border v-loading="loading">
       <el-table-column prop="tag" label="Tag" />
