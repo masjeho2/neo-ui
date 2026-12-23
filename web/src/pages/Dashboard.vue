@@ -53,8 +53,9 @@
     <section v-if="!status.running && !profile.secret" class="setup-hint">
       <div class="hint-icon">!</div>
       <div>
-        <b>Profil akun belum diisi.</b> Pilih server &amp; user di bawah, atau tempel link
-        <code>vless://</code> / <code>trojan://</code> / <code>vmess://</code>.
+        <b>Profil akun belum diisi.</b> Tempel link <code>vless://</code> /
+        <code>trojan://</code> / <code>vmess://</code> di bawah, atau buka
+        <b>Profil Akun</b> untuk isi manual.
       </div>
     </section>
 
@@ -99,43 +100,18 @@
       </div>
     </section>
 
-    <!-- AKSI CEPAT: server & link -->
-    <section class="grid-2">
-      <div class="panel">
-        <div class="panel-head">
-          <div>
-            <h3>Akun Server</h3>
-            <p>Ambil kredensial user langsung dari server terdaftar.</p>
-          </div>
+    <!-- AKSI CEPAT: import link -->
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h3>Tempel Link</h3>
+          <p>Import dari vless://, trojan://, atau vmess:// — atau isi manual di bawah.</p>
         </div>
-        <div class="row-form">
-          <el-select v-model="fromServer.server_id" placeholder="Server" class="grow" @change="loadInbounds">
-            <el-option v-for="s in servers" :key="s.id" :label="s.name" :value="s.id" />
-          </el-select>
-          <el-select v-model="fromServer.inbound_tag" placeholder="Inbound" class="grow" :disabled="!fromServer.server_id" @change="loadUsers">
-            <el-option v-for="i in serverInbounds" :key="i.tag" :label="`${i.tag} · ${i.kind}`" :value="i.tag" />
-          </el-select>
-          <el-select v-model="fromServer.user_name" placeholder="User" class="grow" :disabled="!fromServer.inbound_tag">
-            <el-option v-for="u in serverUsers" :key="u.name" :label="u.name" :value="u.name" />
-          </el-select>
-        </div>
-        <el-button type="primary" :disabled="!fromServer.user_name" @click="fillFromServer" style="width: 100%">
-          Ambil Profil
-        </el-button>
       </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <div>
-            <h3>Tempel Link</h3>
-            <p>Import dari vless://, trojan://, atau vmess://.</p>
-          </div>
-        </div>
-        <div class="row-form">
-          <el-input v-model="link" placeholder="trojan://...  /  vless://...  /  vmess://..." />
-        </div>
-        <el-button @click="fillFromLink" style="width: 100%">Import Link</el-button>
+      <div class="row-form">
+        <el-input v-model="link" placeholder="trojan://...  /  vless://...  /  vmess://..." />
       </div>
+      <el-button type="primary" @click="fillFromLink" style="width: 100%">Import Link</el-button>
     </section>
 
     <!-- PROFIL MANUAL (collapsible) -->
@@ -226,10 +202,6 @@ import api, { errMsg } from '../api/client'
 const protos = ['vless', 'vmess', 'trojan', 'vless-grpc', 'vmess-grpc', 'trojan-grpc']
 const STORAGE_KEY = 'neo_client_profile'
 
-const servers = ref([])
-const serverInbounds = ref([])
-const serverUsers = ref([])
-const fromServer = reactive({ server_id: null, inbound_tag: '', user_name: '' })
 const link = ref('')
 const busy = ref(false)
 const showAdvanced = ref(false)
@@ -376,49 +348,6 @@ async function loadStatus() {
   }
 }
 
-async function loadServers() {
-  try {
-    const { data } = await api.get('/servers')
-    servers.value = data
-  } catch (e) {
-    ElMessage.error(errMsg(e))
-  }
-}
-
-async function loadInbounds() {
-  fromServer.inbound_tag = ''
-  fromServer.user_name = ''
-  serverInbounds.value = []
-  try {
-    const { data } = await api.get(`/servers/${fromServer.server_id}/config`)
-    serverInbounds.value = data.inbounds
-  } catch (e) {
-    ElMessage.error(errMsg(e))
-  }
-}
-
-async function loadUsers() {
-  fromServer.user_name = ''
-  serverUsers.value = []
-  try {
-    const { data } = await api.get(`/servers/${fromServer.server_id}/config`)
-    serverUsers.value = data.users.filter((u) => u.inbound_tag === fromServer.inbound_tag)
-  } catch (e) {
-    ElMessage.error(errMsg(e))
-  }
-}
-
-async function fillFromServer() {
-  try {
-    const { data } = await api.post('/client/profile/from-server', { ...fromServer })
-    Object.assign(profile, data.profile)
-    showAdvanced.value = true
-    ElMessage.success('Profil diambil dari server')
-  } catch (e) {
-    ElMessage.error(errMsg(e))
-  }
-}
-
 async function fillFromLink() {
   try {
     const { data } = await api.post('/client/parse-link', { link: link.value })
@@ -468,7 +397,7 @@ onMounted(async () => {
   if (saved) {
     try { Object.assign(profile, JSON.parse(saved)) } catch (_) {}
   }
-  await Promise.all([loadStatus(), loadServers()])
+  await loadStatus()
   if (status.running) showAdvanced.value = false
   await nextTick()
   drawSpark()
