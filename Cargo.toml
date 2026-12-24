@@ -37,7 +37,7 @@ serde_json = "1.0.157"
 chrono = { version = "0.4.45", features = ["serde"] }
 
 # Core klien (neocore-rs): SOCKS5 -> trojan/vless/vmess WS/gRPC.
-onering-rs = { git = "https://github.com/masjeho2/neocore-rs.git", rev = "636f895712c1fc6f1c3eb4c9c103741994b9b601" }
+onering-rs = { git = "https://github.com/masjeho2/neocore-rs.git", rev = "8c87319a2b7d823b5f9f6856d04ce344aaec86a9" }
 # TUN -> SOCKS5 (hev-socks5-tunnel; sumber C dibundel crate ini).
 tun2socks = "0.1.12"
 

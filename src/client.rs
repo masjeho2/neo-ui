@@ -393,6 +393,15 @@ impl ClientManager {
             .unwrap_or_default()
     }
 
+    /// Target ("host:port") + IP server yang dipakai saat connect — untuk
+    /// refresh pin DNS oleh watchdog. `None` bila tunnel tidak aktif.
+    pub fn pin_refresh_info(&self) -> Option<(String, Vec<Ipv4Addr>)> {
+        let guard = self.inner.lock().unwrap();
+        let i = guard.as_ref()?;
+        let host = dial_host(&i.profile);
+        Some((format!("{host}:{}", i.profile.port), i.server_ips.clone()))
+    }
+
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::SeqCst)
     }
@@ -519,10 +528,15 @@ impl ClientManager {
         let server_ips = resolve_ipv4_all(&server_host);
         // Pin hasil resolusi di cache core SEBELUM tunnel aktif: saat TUN
         // berjalan, core tidak perlu query DNS lagi untuk host server (query
-        // itu bisa lewat tunnel dan menggantung).
+        // itu bisa lewat tunnel dan menggantung). Pakai IP yang sudah
+        // diresolusi di atas (pin_addrs) supaya tidak query DNS dua kali;
+        // fallback ke pin_target bila resolusi kosong.
         let dial_target = format!("{}:{}", server_host, profile.port);
-        let pinned = onering_rs::dns::pin_target(&dial_target, std::time::Duration::from_secs(3600));
-        let _ = pinned;
+        if !server_ips.is_empty() {
+            onering_rs::dns::pin_addrs(&dial_target, &server_ips, PIN_TTL);
+        } else {
+            let _ = onering_rs::dns::pin_target(&dial_target, PIN_TTL);
+        }
 
         // --- 2. Baca rute lama sebelum mengubah apa pun.
         let (default_dev, default_gw) = default_route().context("baca default route")?;
@@ -944,6 +958,10 @@ pub fn status_json(mgr: &ClientManager) -> Value {
 
 /// Interval loop watchdog.
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
+/// TTL pin DNS host server di cache core. Watchdog me-refresh tiap iterasi
+/// (±5 s) selama tunnel hidup, jadi pin praktis tidak pernah kedaluwarsa
+/// selama koneksi aktif; nilai panjang ini hanya cadangan.
+const PIN_TTL: Duration = Duration::from_secs(3600);
 /// Batas waktu probe kesehatan (TCP connect ke IP server lewat jalur bypass).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Jumlah kegagalan probe berturut-turut sebelum dianggap putus.
@@ -1031,6 +1049,12 @@ pub fn spawn_watchdog(mgr: Arc<ClientManager>) {
 
                 // --- Kasus 1: tunnel sedang hidup.
                 if mgr.is_running() {
+                    // Refresh pin DNS host server selama tunnel hidup supaya
+                    // tidak kedaluwarsa lalu resolver sistem menembak nameserver
+                    // lewat TUN (loop -> gagal resolve).
+                    if let Some((target, ips)) = mgr.pin_refresh_info() {
+                        onering_rs::dns::pin_addrs(&target, &ips, PIN_TTL);
+                    }
                     let mut need_restart = false;
                     if !mgr.is_tun_alive() || !tun_interface_exists() {
                         eprintln!("[watchdog] tun2socks mati / neo0 hilang — sambung ulang");

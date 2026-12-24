@@ -1273,7 +1273,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "onering-rs"
 version = "0.1.0"
-source = "git+https://github.com/masjeho2/neocore-rs.git?rev=636f895712c1fc6f1c3eb4c9c103741994b9b601#636f895712c1fc6f1c3eb4c9c103741994b9b601"
+source = "git+https://github.com/masjeho2/neocore-rs.git?rev=8c87319a2b7d823b5f9f6856d04ce344aaec86a9#8c87319a2b7d823b5f9f6856d04ce344aaec86a9"
 dependencies = [
  "aes",
  "aes-gcm",
