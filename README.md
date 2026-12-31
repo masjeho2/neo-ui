@@ -41,7 +41,7 @@ sudo bash install.sh --release
 Atau pilih versi tertentu:
 
 ```bash
-sudo bash install.sh --release --version v0.1.1
+sudo bash install.sh --release --version v0.1.2
 ```
 
 Installer akan mengunduh `neo-ui-linux-amd64` / `neo-ui-linux-arm64` + `neo-ui-web-dist.tar.gz` + `SHA256SUMS` dari [Releases](https://github.com/masjeho2/neo-ui/releases), memverifikasi checksum, lalu memasang:
@@ -68,7 +68,7 @@ Butuh: Rust (cargo), Node.js 20+ (npm), `iproute2`, `gcc` + `make` + `build-esse
 
 ```bash
 sudo ./install.sh --release             # unduh dari GitHub, tanpa build (latest)
-sudo ./install.sh --release --version v0.1.1
+sudo ./install.sh --release --version v0.1.2
 sudo ./install.sh                       # build frontend + backend lalu pasang
 sudo ./install.sh --no-build            # pakai target/release/neo-ui yang sudah ada
 sudo ./install.sh --binary /path/neo-ui # pasang binary jadi (tanpa build)
