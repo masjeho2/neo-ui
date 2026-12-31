@@ -12,7 +12,7 @@
 #   sudo ./install.sh --uninstall  hapus service + binary (DB & data tetap)
 #
 # Opsi lain: --port 2095, --db /path/neo-ui.db, --dir /opt/neo-ui
-#            --version v0.1.0   (khusus --release; default: latest)
+#            --version v0.1.1   (khusus --release; default: latest)
 #            --repo owner/name  (khusus --release; default: masjeho2/neo-ui)
 #
 # Yang dilakukan:
