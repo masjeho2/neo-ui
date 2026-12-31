@@ -162,4 +162,4 @@ Lihat [`PROGRESS.md`](PROGRESS.md) untuk detail progres dan keputusan teknis.
 
 ## 📄 Lisensi
 
-Belum ditentukan.
+[MIT](LICENSE) © masjeho2
