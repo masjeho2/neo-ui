@@ -373,3 +373,63 @@ Kemampuan mengelola server remote (agent 3030) tetap ada dan opsional.
 - [x] `README.md` ditulis ulang (fitur, instalasi cepat via `install.sh`,
       CLI, systemd, struktur).
 - [x] Unit test neo-ui 16 test lulus, neocore-rs 51 test lulus.
+
+## Audit kebocoran trafik + deteksi IP server dinamis (2026-12-31)
+
+- [x] **Guard IPv6**: connect memasang `ip -6 route add unreachable default`
+      (tabel main IPv6) dan `disconnect` membaliknya; trafik IPv6 tidak keluar
+      lewat ISP karena TUN hanya membawa IPv4. Gagal di kernel tanpa IPv6
+      diabaikan (opsional). `NetOp::revert` mencari token `add`/`del` sehingga
+      argumen `-6` ikut ter-revert.
+- [x] **Kill-switch**: rute `unreachable default metric 1000` di tabel 40
+      berdampingan dengan `default dev neo0` (metric 0). Saat neo0 hilang /
+      worker restart / jaringan pindah, rule pref 200 tetap ada tetapi trafik
+      ditolak dengan unreachable alih-alih jatuh ke tabel main (bocor ke ISP).
+      Dibersihkan saat disconnect dan pada flush sisa proses mati paksa.
+- [x] **Bypass semua IP server**: resolve `dial_host` (bughost SNI onering) DAN
+      `profile.address` (host SNI), gabung ke `bypass_ips`, pin keduanya di
+      cache DNS core, dan jadikan `server_ips` untuk probe watchdog.
+- [x] **Probe jalur data lewat TUN** (`probe_tunnel`, 1.1.1.1/8.8.8.8:443):
+      mendeteksi sesi WS/TLS core yang macet (half-open setelah jaringan
+      lossy) walau probe TCP ke server hijau. Gagal 3× → restart worker
+      (exit 42, supervisor reconnect). Sebaliknya probe server gagal tetapi
+      probe tunnel sukses → false positive, tidak restart.
+- [x] **Deteksi IP server baru tanpa reconnect** (untuk modem yang ganti IP/DNS
+      tiap ±2 jam, mis. DW5821e + kartu XL): watchdog tiap iterasi resolve
+      ulang host SNI (timeout 4 s, fallback **DNS publik** 1.1.1.1/8.8.8.8 via
+      UDP `dns_query_a` bila resolver sistem basi). IP baru → `pin_addrs`
+      ulang dan bypass ulang (reconnect worker agar rute tabel 40 diperbarui);
+      bila IP sama dan jalur data sehat, tidak ada restart sama sekali.
+- [x] **Resolusi DNS ber-budget**: connect memakai budget total 12 s
+      (`resolve_ipv4_budget`), watchdog 4 s (`resolve_with_timeout`), sehingga
+      resolver yang menggantung tidak menahan connect/loop watchdog.
+- [x] Test baru: `ipv6_guard_blocks_default_v6`,
+      `route_ops_have_default_and_bypass_in_table_40` (4 ops termasuk guard
+      metric). Total 17 unit test lulus (di remote Ubuntu 24.10 amd64 dan di
+      STB aarch64, offline).
+- [x] Verifikasi E2E di `root@172.16.10.100` (akun trojan baru): guard IPv6
+      memblokir `curl -6` (http 000), tabel 40 berisi bypass + unreachable,
+      disconnect membersihkan rule/rute/guard/neo0; simulasi `ip link set neo0
+      down` → log `probe data lewat tunnel gagal (3/3)` → worker exit 42 →
+      supervisor restart.
+- [x] Deploy ke STB tvbox (`192.168.50.1`, aarch64): build native di STB
+      (`cargo build --release --offline`, 6 mnt) → `/usr/local/bin/neo-ui`
+      (backup `.bak.20261231-170450`), restart service, VPN tersambung lagi
+      dari `vpn_desired=1` (profil #3), guard IPv6 + kill-switch aktif.
+
+## CI build arm64 + push (2026-12-31)
+
+- [x] `.github/workflows/build.yml`: job `linux-arm64` (runner
+      `ubuntu-24.04-arm`) membangun frontend + `cargo build --release` native
+      → artefak `neo-ui-linux-arm64`; artefak disertakan ke release tag `v*`
+      (`neo-ui-linux-arm64` + masuk `SHA256SUMS`).
+- [x] Commit ter-push ke `masjeho2/neo-ui` master:
+      `f1f75c0` (audit kebocoran + deteksi IP dinamis), `1f454e9` (CI arm64).
+      Run CI `52944599968` sukses (test, linux, linux-arm64).
+
+Asumsi/wates:
+- IP server berubah → bypass baru dipasang lewat reconnect worker (bukan
+  `ip route replace` di tempat), sehingga tetap ada jeda ±beberapa detik.
+- Resolver sistem (`systemd-resolved`) yang basi ditangani fallback DNS
+  publik; jika semua DNS gagal, watchdog memakai daftar IP lama (`resolve_cached`
+  fallback stale di core) sampai resolusi berhasil lagi.
