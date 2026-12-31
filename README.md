@@ -1,7 +1,7 @@
 # neo-ui
 
 <p align="center">
-  <b>Klien VPN lokal untuk Linux — panel web ala s-ui, core Rust (neocore-rs), satu perintah.</b><br/>
+  <b>Klien VPN lokal untuk Linux — panel web modern, core Rust (neocore-rs), satu perintah.</b><br/>
   TUN + policy routing + auto-reconnect + status ON/OFF lintas reboot.
 </p>
 
@@ -10,7 +10,7 @@ aplikasi PC ──▶ neo0 (TUN, tun2socks) ──▶ SOCKS5 127.0.0.1:<port>
              ──▶ core onering-rs ──▶ TLS / WS / gRPC ──▶ server VPN
 ```
 
-Backend **Rust** (axum 0.8 + sqlx SQLite), frontend **Vue3 + Element Plus** (dark, responsif HP), core **neocore-rs / onering-rs**. Ala [s-ui](https://github.com/alireza0/s-ui): nyalakan VPN dari panel web, otomatis ON lagi setelah reboot/restart, auto-reconnect saat koneksi putus, dan installer **tanpa build** langsung dari GitHub Release.
+Backend **Rust** (axum 0.8 + sqlx SQLite), frontend **Vue3 + Element Plus** (dark, responsif HP), core **neocore-rs / onering-rs**. Nyalakan VPN dari panel web, otomatis ON lagi setelah reboot/restart, auto-reconnect saat koneksi putus, dan installer **tanpa build** langsung dari GitHub Release.
 
 ## ✨ Fitur
 
@@ -23,7 +23,7 @@ Backend **Rust** (axum 0.8 + sqlx SQLite), frontend **Vue3 + Element Plus** (dar
 | **Deteksi IP server dinamis** | Modem yang ganti IP/DNS (mis. DW5821e + XL tiap ±2 jam) tidak lagi butuh reconnect manual — IP baru di-bypass + di-pin ulang otomatis. |
 | **Anti-bocor** | Guard IPv6 (`unreachable default` saat terhubung) + kill-switch (`unreachable default metric 1000` di tabel 40). |
 | **Persisten lintas reboot** | Status VPN ON/OFF disimpan di SQLite; ON tetap ON setelah reboot, OFF tetap OFF. |
-| **CLI ala s-ui** | `neo-ui start \| stop \| restart \| status` + systemd service otomatis saat boot. |
+| **CLI layanan** | `neo-ui start \| stop \| restart \| status` + systemd service otomatis saat boot. |
 | **UI modern + mobile** | Tema gelap, animasi halus, statistik real-time + sparkline, tabbar bawah di HP, tabel Koneksi berubah jadi kartu. |
 | **Auth admin** | Password argon2 + token HMAC 7 hari. |
 
@@ -93,7 +93,7 @@ sudo systemctl status neo-ui
 journalctl -u neo-ui -f
 ```
 
-### CLI ala s-ui (tanpa systemd)
+### CLI layanan (tanpa systemd)
 
 ```bash
 neo-ui start   [--listen 0.0.0.0:2095 --db neo-ui.db --static web/dist]
