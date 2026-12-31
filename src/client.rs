@@ -31,6 +31,11 @@ const TUN_MTU: u16 = 1500;
 /// Nomor tabel routing khusus & preferensi rule.
 const RT_TABLE: &str = "40";
 const RT_RULE_PREF: &str = "200";
+/// Metric rute "unreachable default" di tabel 40 (kill-switch). Rute default
+/// neo0 (metric 0) menang saat tunnel hidup; bila neo0/worker mati, rute itu
+/// ikut terhapus kernel dan guard ini tetap memblokir trafik (tidak jatuh ke
+/// tabel main / tidak bocor langsung ke ISP).
+const RT_GUARD_METRIC: &str = "1000";
 /// Mark untuk soket hev-socks5-tunnel supaya tidak ikut dirutekan balik ke TUN.
 const TUN_MARK: u32 = 0x1e0;
 
@@ -214,14 +219,11 @@ impl NetOp {
         Ok(())
     }
     fn revert(&self) -> Result<()> {
-        // Kebalikan: ganti subcommand add <-> del (args[0] = "route"/"rule").
+        // Kebalikan: ganti subcommand add <-> del (cari token pertama "add"/
+        // "del" agar argumen "-6" di depan ikut didukung).
         let mut args = self.args.clone();
-        if args.len() >= 2 {
-            if args[1] == "add" {
-                args[1] = "del".into();
-            } else if args[1] == "del" {
-                args[1] = "add".into();
-            }
+        if let Some(pos) = args.iter().position(|a| a == "add" || a == "del") {
+            args[pos] = if args[pos] == "add" { "del".into() } else { "add".into() };
         }
         let st = run_cmd_vec("ip", &args)?;
         if !st.status.success() {
@@ -402,6 +404,19 @@ impl ClientManager {
         Some((format!("{host}:{}", i.profile.port), i.server_ips.clone()))
     }
 
+    /// Host SNI (address profil) + port + IP server yang tercatat di bypass
+    /// — dipakai watchdog untuk memeriksa apakah DNS host SNI berubah IP
+    /// (IP baru belum di-bypass -> koneksi loop ke TUN).
+    pub fn snihost_info(&self) -> Option<(String, u16, Vec<Ipv4Addr>)> {
+        let guard = self.inner.lock().unwrap();
+        let i = guard.as_ref()?;
+        let host = i.profile.address.trim().to_string();
+        if host.is_empty() || host.parse::<Ipv4Addr>().is_ok() {
+            return None;
+        }
+        Some((host, i.profile.port, i.server_ips.clone()))
+    }
+
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::SeqCst)
     }
@@ -507,6 +522,7 @@ impl ClientManager {
         // `ip rule add` gagal "File exists" dan tunnel tidak pernah tersambung.
         if !self.is_running() {
             let _ = run_cmd_ok("ip", &["route", "flush", "table", RT_TABLE]);
+            let _ = run_cmd_ok("ip", &["-6", "route", "flush", "table", RT_TABLE]);
             for _ in 0..8 {
                 if !run_cmd_ok(
                     "ip",
@@ -515,6 +531,7 @@ impl ClientManager {
                     break;
                 }
             }
+            let _ = run_cmd_ok("ip", &["-6", "rule", "del", "pref", RT_RULE_PREF, "lookup", RT_TABLE]);
         }
 
         // --- 1. Core SOCKS5 lokal (port ephemeral).
@@ -525,7 +542,22 @@ impl ClientManager {
         // Domain CDN/server sering punya beberapa A record; hanya bypass IP
         // pertama membuat IP lain masuk TUN dan loop ke diri sendiri.
         let server_host = dial_host(&profile);
-        let server_ips = resolve_ipv4_all(&server_host);
+        let addr_host = profile.address.trim().to_string();
+        // Resolusi DNS bisa menggantung beberapa detik di jaringan lossy, jadi
+        // semua resolusi dibatasi waktu (budget) total.
+        let budget = Instant::now() + Duration::from_secs(12);
+        let server_ips = resolve_ipv4_budget(&server_host, budget);
+        // Host SNI (profile.address) bisa berbeda dari host dial (mis. bughost
+        // CDN): core bisa dial lewat TLS ke SNI/address, jadi IP-nya juga
+        // wajib di-bypass supaya tidak loop ke TUN.
+        let mut bypass_ips = server_ips.clone();
+        if !addr_host.is_empty() {
+            for ip in resolve_ipv4_budget(&addr_host, budget) {
+                if !bypass_ips.contains(&ip) {
+                    bypass_ips.push(ip);
+                }
+            }
+        }
         // Pin hasil resolusi di cache core SEBELUM tunnel aktif: saat TUN
         // berjalan, core tidak perlu query DNS lagi untuk host server (query
         // itu bisa lewat tunnel dan menggantung). Pakai IP yang sudah
@@ -537,10 +569,27 @@ impl ClientManager {
         } else {
             let _ = onering_rs::dns::pin_target(&dial_target, PIN_TTL);
         }
+        if !addr_host.is_empty() && addr_host != server_host {
+            let addr_ips: Vec<Ipv4Addr> = bypass_ips
+                .iter()
+                .copied()
+                .filter(|ip| !server_ips.contains(ip))
+                .collect();
+            if !addr_ips.is_empty() {
+                onering_rs::dns::pin_addrs(
+                    &format!("{}:{}", addr_host, profile.port),
+                    &addr_ips,
+                    PIN_TTL,
+                );
+            }
+        }
+        // Bila resolusi gagal total (DNS mati), pin_target dipakai untuk
+        // host dial (di atas). Host SNI yang gagal resolve tidak bisa
+        // di-pin; diabaikan.
 
         // --- 2. Baca rute lama sebelum mengubah apa pun.
         let (default_dev, default_gw) = default_route().context("baca default route")?;
-        let bypass = build_bypass(&default_dev, &default_gw, &server_ips);
+        let bypass = build_bypass(&default_dev, &default_gw, &bypass_ips);
 
         // --- 3. Start core SOCKS5 (listener 127.0.0.1) DULU.
         let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -609,8 +658,23 @@ impl ClientManager {
                 return Err(e);
             }
         };
+
+        // --- 6. Guard IPv6: hanya IPv4 yang dibawa TUN. Tanpa ini trafik IPv6
+        //    (AAAA record, pemakaian langsung) keluar lewat ISP dan tidak lewat
+        //    VPN. `unreachable default` di tabel main IPv6 memblokir semua rute
+        //    IPv6 (lebih spesifik menang, jadi LAN IPv6 tetap jalan) dan dibalik
+        //    saat disconnect; tetap aktif saat reconnect/kill-switch. Opsional:
+        //    gagal di kernel tanpa IPv6 diabaikan.
         let mut applied: Vec<NetOp> = Vec::new();
         let mut fail: Option<anyhow::Error> = None;
+        let v6_ops = build_ipv6_guard_ops();
+        for op in &v6_ops {
+            if let Err(e) = op.apply() {
+                eprintln!("[client] ipv6 guard opsional gagal: {e:#}");
+                continue;
+            }
+            applied.push(op.clone());
+        }
         for op in &ops {
             if let Err(e) = op.apply() {
                 fail = Some(e);
@@ -625,7 +689,7 @@ impl ClientManager {
             return Err(e);
         }
 
-        // --- 6. Aktifkan policy rule (setelah TUN & rute siap).
+        // --- 7. Aktifkan policy rule (setelah TUN & rute siap).
         let rule_op = NetOp::new(&[
             "rule",
             "add",
@@ -640,8 +704,8 @@ impl ClientManager {
             socks5::shutdown();
             return Err(e);
         }
-        let mut all_ops = applied;
-        all_ops.push(rule_op);
+        applied.push(rule_op);
+        let all_ops = applied;
 
         *self.inner.lock().unwrap() = Some(Inner {
             profile,
@@ -651,7 +715,7 @@ impl ClientManager {
             connected_at: chrono::Utc::now().to_rfc3339(),
             default_dev,
             default_gw,
-            server_ips,
+            server_ips: bypass_ips,
         });
         Ok(())
     }
@@ -703,6 +767,7 @@ impl ClientManager {
         }
         // 2. Hapus rute sisa di tabel 40 (kalau ada).
         let _ = run_cmd_ok("ip", &["route", "flush", "table", RT_TABLE]);
+        let _ = run_cmd_ok("ip", &["-6", "route", "flush", "table", RT_TABLE]);
         // 3. Matikan tun2socks (menutup TUN = interface hilang) dan tunggu
         //    thread-nya benar-benar selesai.
         self.stop_tun();
@@ -728,6 +793,7 @@ fn fail_cleanup(applied: &[NetOp]) {
         let _ = a.revert();
     }
     let _ = run_cmd_ok("ip", &["route", "flush", "table", RT_TABLE]);
+    let _ = run_cmd_ok("ip", &["-6", "route", "flush", "table", RT_TABLE]);
 }
 
 /// Host yang akan di-dial core (untuk resolve IP server yang harus bypass).
@@ -924,11 +990,155 @@ fn build_route_ops(
         "table",
         RT_TABLE,
     ]));
+    // Kill-switch: unreachable default dengan metric lebih tinggi. Selama
+    // rute default neo0 (metric 0) ada, rute ini tidak terpakai; sementara
+    // watchdog menyiapkan reconnect atau neo0 hilang mendadak, trafik tetap
+    // ditolak alih-alih jatuh ke tabel main (bocor ke ISP).
+    ops.push(NetOp::new(&[
+        "route",
+        "add",
+        "unreachable",
+        "default",
+        "metric",
+        RT_GUARD_METRIC,
+        "table",
+        RT_TABLE,
+    ]));
     Ok(ops)
+}
+
+/// Guard IPv6: hanya IPv4 yang dibawa TUN. Pasang rute `unreachable default`
+/// di tabel utama IPv6 (dibalik saat disconnect) supaya trafik IPv6 tidak
+/// bocor ke ISP saat tunnel aktif, saat reconnect, atau saat worker mati
+/// (kill-switch). Bila IPv6 tidak aktif di kernel, perintah gagal dan
+/// diabaikan pemanggil (opsional).
+fn build_ipv6_guard_ops() -> Vec<NetOp> {
+    vec![NetOp::new(&[
+        "-6",
+        "route",
+        "add",
+        "unreachable",
+        "default",
+    ])]
+}
+
+/// Alternatif DNS langsung ke server publik (bukan resolver sistem) untuk
+/// watchdog: saat modem XL ganti IP, systemd-resolved sempat basi menunjuk
+/// nameserver lama. Pakai protokol DNS UDP sederhana lewat rute bypass.
+fn dns_query_a(host: &str, server: Ipv4Addr) -> Option<Vec<Ipv4Addr>> {
+    let mut q = Vec::with_capacity(12 + host.len() + 6);
+    q.extend_from_slice(&[0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        q.push(label.len() as u8);
+        q.extend_from_slice(label.as_bytes());
+    }
+    q.push(0);
+    q.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]); // QTYPE A, QCLASS IN
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    sock.set_write_timeout(Some(Duration::from_secs(3))).ok()?;
+    sock.send_to(&q, std::net::SocketAddr::from((server, 53))).ok()?;
+    let mut buf = [0u8; 1500];
+    let (n, _) = sock.recv_from(&mut buf).ok()?;
+    let resp = &buf[..n];
+    if n < 12 || resp[0] != 0x12 || resp[1] != 0x34 {
+        return None;
+    }
+    if resp[3] & 0x0f != 0 {
+        return None; // NXDOMAIN / SERVFAIL
+    }
+    let qd = u16::from_be_bytes([resp[4], resp[5]]) as usize;
+    let an = u16::from_be_bytes([resp[6], resp[7]]) as usize;
+    let mut i = 12;
+    let mut skip_name = |i: &mut usize| -> Option<()> {
+        loop {
+            let len = *resp.get(*i)? as usize;
+            if len == 0 {
+                *i += 1;
+                return Some(());
+            }
+            if len & 0xc0 == 0xc0 {
+                *i += 2;
+                return Some(());
+            }
+            *i += 1 + len;
+            if *i > resp.len() {
+                return None;
+            }
+        }
+    };
+    for _ in 0..qd {
+        skip_name(&mut i)?;
+        i += 4; // QTYPE+QCLASS
+    }
+    let mut out = Vec::new();
+    for _ in 0..an {
+        skip_name(&mut i)?;
+        let rtype = u16::from_be_bytes([*resp.get(i)?, *resp.get(i + 1)?]);
+        let rdlen = u16::from_be_bytes([*resp.get(i + 8)?, *resp.get(i + 9)?]) as usize;
+        i += 10;
+        if rtype == 1 && rdlen == 4 && i + 4 <= resp.len() {
+            out.push(Ipv4Addr::new(resp[i], resp[i + 1], resp[i + 2], resp[i + 3]));
+        }
+        i += rdlen;
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Resolve IPv4 via DNS publik (bytecraft sistem) — fallback saat resolver
+/// sistem basi setelah DHCP renew modem. Coba 1.1.1.1 lalu 8.8.8.8.
+fn resolve_public_dns(host: &str, timeout: Duration) -> Option<Vec<Ipv4Addr>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = host.to_string();
+    std::thread::Builder::new()
+        .name("neo-ui-dns-pub".into())
+        .spawn(move || {
+            let mut ips = dns_query_a(&h, Ipv4Addr::new(1, 1, 1, 1)).unwrap_or_default();
+            if ips.is_empty() {
+                ips = dns_query_a(&h, Ipv4Addr::new(8, 8, 8, 8)).unwrap_or_default();
+            }
+            let _ = tx.send(ips);
+        })
+        .ok()?;
+    rx.recv_timeout(timeout).ok().filter(|v| !v.is_empty())
 }
 
 fn resolve_ipv4_all(host: &str) -> Vec<Ipv4Addr> {
     onering_rs::dns::resolve_ipv4_all(host)
+}
+
+/// Resolusi IPv4 dengan batas waktu absolut (`deadline`). Dipakai saat connect
+/// dan watchdog: bila resolver sistem menggantung (jaringan lossy / DNS lewat
+/// TUN), resolusi dibatalkan alih-alih menahan connect/watchdog.
+fn resolve_ipv4_budget(host: &str, deadline: Instant) -> Vec<Ipv4Addr> {
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        return Vec::new();
+    }
+    resolve_with_timeout(host, rem).unwrap_or_default()
+}
+
+/// Resolusi IPv4 dengan batas waktu (dipakai watchdog tiap iterasi agar DNS
+/// yang lambat/macet tidak menahan loop watchdog). Menggunakan resolver
+/// sistem; bila hasilnya kosong (resolver basi setelah modem renew) fallback
+/// ke DNS publik 1.1.1.1/8.8.8.8.
+fn resolve_with_timeout(host: &str, timeout: Duration) -> Option<Vec<Ipv4Addr>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = host.to_string();
+    std::thread::Builder::new()
+        .name("neo-ui-dns-probe".into())
+        .spawn(move || {
+            let _ = tx.send(resolve_ipv4_all(&h));
+        })
+        .ok()?;
+    match rx.recv_timeout(timeout) {
+        Ok(ips) if !ips.is_empty() => Some(ips),
+        Ok(_) => resolve_public_dns(host, timeout),
+        Err(_) => resolve_public_dns(host, timeout),
+    }
 }
 
 fn run_cmd(prog: &str, args: &[&str]) -> Result<std::process::Output> {
@@ -964,7 +1174,8 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 const PIN_TTL: Duration = Duration::from_secs(3600);
 /// Batas waktu probe kesehatan (TCP connect ke IP server lewat jalur bypass).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Jumlah kegagalan probe berturut-turut sebelum dianggap putus.
+/// Jumlah kegagalan probe berturut-turut sebelum dianggap putus (dipakai
+/// untuk probe server dan probe data lewat tunnel).
 const PROBE_FAIL_THRESHOLD: u32 = 3;
 /// Backoff sambung-ulang.
 const BACKOFF_BASE: Duration = Duration::from_secs(2);
@@ -993,6 +1204,29 @@ fn probe_server(addrs: &[(Ipv4Addr, u16)]) -> bool {
     false
 }
 
+/// Probe jalur DATA lewat TUN: TCP connect ke IP publik (BUKAN IP server VPN,
+/// yang di-bypass) sehingga paket wajib masuk TUN -> tun2socks -> core ->
+/// server VPN -> internet. Probe `probe_server` hanya membuktikan server bisa
+/// dihubungi lewat jalur ISP; kalau sesi tunnel (WS/TLS) di core macet
+/// (half-open setelah jaringan lossy), probe itu tetap sukses sementara
+/// seluruh trafik pengguna menggantung. Gagal di sini = jalur data mati.
+const DATA_PROBE_TARGETS: &[(Ipv4Addr, u16)] = &[
+    // 1.1.1.1:443 dan 8.8.8.8:443 (Cloudflare / Google, port HTTPS).
+    (Ipv4Addr::new(1, 1, 1, 1), 443),
+    (Ipv4Addr::new(8, 8, 8, 8), 443),
+];
+
+fn probe_tunnel() -> bool {
+    for (ip, port) in DATA_PROBE_TARGETS {
+        let sa = std::net::SocketAddr::from((*ip, *port));
+        if let Ok(s) = std::net::TcpStream::connect_timeout(&sa, Duration::from_secs(8)) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+            return true;
+        }
+    }
+    false
+}
+
 /// Cek listener SOCKS5 core masih menerima koneksi (greeting no-auth).
 fn socks_alive(port: u16) -> bool {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -1015,6 +1249,7 @@ pub fn spawn_watchdog(mgr: Arc<ClientManager>) {
         .name("neo-ui-watchdog".into())
         .spawn(move || {
             let mut probe_fails: u32 = 0;
+            let mut data_fails: u32 = 0;
             let mut next_attempt: Option<Instant> = None;
             let mut backoff = BACKOFF_BASE;
             let mut first = true;
@@ -1056,7 +1291,23 @@ pub fn spawn_watchdog(mgr: Arc<ClientManager>) {
                         onering_rs::dns::pin_addrs(&target, &ips, PIN_TTL);
                     }
                     let mut need_restart = false;
-                    if !mgr.is_tun_alive() || !tun_interface_exists() {
+                    // Periksa IP host SNI (profile.address) tiap iterasi: DNS
+                    // CDN bisa berubah IP, dan IP baru yang belum di-bypass
+                    // masuk TUN (loop -> internet mati). Batasi waktu resolusi
+                    // agar loop watchdog tidak tertahan saat DNS macet.
+                    if let Some((host, port, known_ips)) = mgr.snihost_info() {
+                        if let Some(ips) = resolve_with_timeout(&host, Duration::from_secs(4)) {
+                            let changed = ips.iter().any(|ip| !known_ips.contains(ip));
+                            if changed {
+                                onering_rs::dns::pin_addrs(&format!("{host}:{port}"), &ips, PIN_TTL);
+                                eprintln!(
+                                    "[watchdog] IP server baru belum di-bypass — sambung ulang"
+                                );
+                                need_restart = true;
+                            }
+                        }
+                    }
+                    if !need_restart && (!mgr.is_tun_alive() || !tun_interface_exists()) {
                         eprintln!("[watchdog] tun2socks mati / neo0 hilang — sambung ulang");
                         need_restart = true;
                     } else if let Some(port) = mgr.socks_port() {
@@ -1083,17 +1334,43 @@ pub fn spawn_watchdog(mgr: Arc<ClientManager>) {
                         let addrs = mgr.probe_addrs();
                         if probe_server(&addrs) {
                             probe_fails = 0;
-                            mgr.set_last_error(None);
-                            continue;
+                            // Server terjangkau lewat jalur ISP, tetapi jalur
+                            // DATA lewat TUN -> SOCKS5 -> core -> server bisa
+                            // macet (sesi WS/TLS half-open setelah jaringan
+                            // lossy): semua koneksi pengguna menggantung walau
+                            // probe server hijau. Uji jalur data penuh.
+                            if probe_tunnel() {
+                                data_fails = 0;
+                                mgr.set_last_error(None);
+                                continue;
+                            }
+                            data_fails += 1;
+                            eprintln!(
+                                "[watchdog] probe data lewat tunnel gagal ({data_fails}/{PROBE_FAIL_THRESHOLD})"
+                            );
+                            if data_fails < PROBE_FAIL_THRESHOLD {
+                                continue;
+                            }
+                            need_restart = true;
+                        } else {
+                            // Probe server gagal: bila ICMP/port diblokir ISP
+                            // bisa false positive, jadi konfirmasi dengan probe
+                            // jalur data sebelum restart.
+                            if probe_tunnel() {
+                                probe_fails = 0;
+                                data_fails = 0;
+                                mgr.set_last_error(None);
+                                continue;
+                            }
+                            probe_fails += 1;
+                            eprintln!(
+                                "[watchdog] probe server gagal ({probe_fails}/{PROBE_FAIL_THRESHOLD})"
+                            );
+                            if probe_fails < PROBE_FAIL_THRESHOLD {
+                                continue;
+                            }
+                            need_restart = true;
                         }
-                        probe_fails += 1;
-                        eprintln!(
-                            "[watchdog] probe server gagal ({probe_fails}/{PROBE_FAIL_THRESHOLD})"
-                        );
-                        if probe_fails < PROBE_FAIL_THRESHOLD {
-                            continue;
-                        }
-                        need_restart = true;
                     }
                     if need_restart {
                         if !mgr.try_acquire() {
@@ -1255,10 +1532,41 @@ mod tests {
             RouteEntry { cidr: "1.2.3.4/32".into(), via: Some("10.0.0.1".into()), dev: "eth0".into() },
         ];
         let ops = build_route_ops(&bypass, "eth0", &Some("10.0.0.1".into()), &[]).unwrap();
-        assert_eq!(ops.len(), 3);
+        assert_eq!(ops.len(), 4);
         assert!(ops[0].args.contains(&"table".to_string()));
         assert!(ops[0].args.contains(&"40".to_string()));
         assert_eq!(ops[2].args, vec!["route", "add", "default", "dev", "neo0", "table", "40"]);
+        // Kill-switch: unreachable default dengan metric lebih tinggi di
+        // tabel 40, terjadwal sebelum rule pref 200 diaktifkan.
+        assert_eq!(
+            ops[3].args,
+            vec![
+                "route", "add", "unreachable", "default", "metric", "1000", "table", "40"
+            ]
+        );
+    }
+
+    #[test]
+    fn ipv6_guard_blocks_default_v6() {
+        let ops = build_ipv6_guard_ops();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(
+            ops[0].args,
+            vec!["-6", "route", "add", "unreachable", "default"]
+        );
+        // Cari token pertama "add"/"del" sehingga args "-6" di depan didukung
+        // (revert untuk guard IPv6: ["-6","route","add",...] -> "del").
+        let mut rev = ops[0].args.clone();
+        if let Some(pos) = rev.iter().position(|a| a == "add" || a == "del") {
+            rev[pos] = "del".into();
+        }
+        assert_eq!(rev, vec!["-6", "route", "del", "unreachable", "default"]);
+        let v6_netop = NetOp::new(&["-6", "route", "add", "unreachable", "default"]);
+        let mut v6_args = v6_netop.args.clone();
+        // revert() memakai pola yang sama: cari token "add"/"del".
+        assert_eq!(v6_args.iter().position(|a| a == "add"), Some(2));
+        v6_args[2] = "del".into();
+        assert_eq!(v6_args, vec!["-6", "route", "del", "unreachable", "default"]);
     }
 
     #[test]
